@@ -625,8 +625,16 @@ public final class AppKitDiffSurfaceContainer: NSView {
     }
 
     /// The surface's height changed (new rows, a comment overlay resized).
+    /// Called with the new height when a comment overlay or new rows change
+    /// it, so a table holding the surface can resize its row.
+    var onHeightChange: ((CGFloat) -> Void)?
+
+    var contentHeight: CGFloat { surface.frame.height }
+
     func surfaceHeightChanged() {
-        if embedded { invalidateIntrinsicContentSize() }
+        guard embedded else { return }
+        invalidateIntrinsicContentSize()
+        onHeightChange?(surface.frame.height)
     }
 
     public func scroll(to rowID: DiffRowID, alignment: CGFloat = 0.5) {

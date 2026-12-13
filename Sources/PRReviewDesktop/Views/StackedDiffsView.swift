@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import PRReviewKit
 
 /// Which overview the window shows when no single file is focused.
@@ -21,20 +22,17 @@ struct StackedDiffsView: View {
     @AppStorage(DiffTextSize.key) private var diffFontSize = Double(DiffTextSize.defaultSize)
 
     var body: some View {
-        ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                ForEach(files, id: \.path) { file in
-                    Section {
-                        if !store.isCollapsedInList(file) {
-                            fileBody(file)
-                        }
-                    } header: {
-                        header(for: file)
-                    }
-                }
-            }
-        }
-        .environment(\.diffFontSize, CGFloat(diffFontSize))
+        // An NSTableView builds only the rows on screen and reuses them; a
+        // SwiftUI List builds every file up front and a LazyVStack keeps each
+        // row it ever built, about 0.1 MB per file of a big pull request.
+        StackedDiffsTable(
+            store: store,
+            files: files,
+            sideBySide: presentation == .sideBySide,
+            fontSize: CGFloat(diffFontSize),
+            collapsed: Set(files.filter(store.isCollapsedInList).map(\.path)),
+            header: header(for:)
+        )
         .accessibilityIdentifier("stacked-diffs")
     }
 
@@ -59,25 +57,6 @@ struct StackedDiffsView: View {
                 showCanvas = false
             }
         )
-    }
-
-    @ViewBuilder
-    private func fileBody(_ file: DiffFile) -> some View {
-        if file.isBinary || file.tooLarge || file.hunks.isEmpty {
-            Text(file.isBinary ? "Binary file" : file.tooLarge ? "Diff too large to show" : "No textual changes")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-        } else {
-            // The focused diff's AppKit surface: it draws only what is on
-            // screen, where SwiftUI rows are each built as they scroll in.
-            AppKitDiffSurfaceView(
-                store: store, file: file, fontSize: CGFloat(diffFontSize),
-                embedded: true, sideBySide: presentation == .sideBySide
-            )
-        }
-        Divider()
     }
 }
 
@@ -132,5 +111,197 @@ private struct StackedFileHeader: View {
         .padding(.vertical, 6)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+/// The List overview's rows: each file's header (a floating group row) and,
+/// unless folded, its diff on the AppKit surface.
+private struct StackedDiffsTable: NSViewRepresentable {
+    let store: ReviewSessionStore
+    let files: [DiffFile]
+    let sideBySide: Bool
+    let fontSize: CGFloat
+    let collapsed: Set<String>
+    let header: (DiffFile) -> StackedFileHeader
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let table = NSTableView()
+        table.addTableColumn(NSTableColumn(identifier: .init("file")))
+        table.headerView = nil
+        table.style = .plain
+        table.intercellSpacing = .zero
+        table.selectionHighlightStyle = .none
+        table.floatsGroupRows = true
+        table.backgroundColor = .textBackgroundColor
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.dataSource = context.coordinator
+        table.delegate = context.coordinator
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        context.coordinator.table = table
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.update(self)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        enum Entry: Equatable {
+            case header(Int)
+            case body(Int)
+        }
+
+        weak var table: NSTableView?
+        private var config: StackedDiffsTable?
+        private var entries: [Entry] = []
+        private var heights: [String: CGFloat] = [:]
+        private static let headerHeight: CGFloat = 38
+        private static let noticeHeight: CGFloat = 32
+
+        func update(_ next: StackedDiffsTable) {
+            let previous = config
+            config = next
+            let nextEntries = next.files.indices.flatMap { index -> [Entry] in
+                next.collapsed.contains(next.files[index].path) ? [.header(index)] : [.header(index), .body(index)]
+            }
+            let layoutChanged = previous == nil || previous!.sideBySide != next.sideBySide || previous!.fontSize != next.fontSize
+                || previous!.files.map(\.path) != next.files.map(\.path)
+            if layoutChanged { heights.removeAll() }
+            guard let table else { return }
+            if layoutChanged || nextEntries != entries {
+                entries = nextEntries
+                table.reloadData()
+                return
+            }
+            // Same rows: refresh the ones on screen (viewed marks, selection,
+            // threads) without rebuilding the table.
+            let visible = table.rows(in: table.visibleRect)
+            for row in visible.location..<(visible.location + visible.length) {
+                configure(table.view(atColumn: 0, row: row, makeIfNecessary: false), row: row)
+            }
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
+
+        func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
+            if case .header = entries[row] { return true }
+            return false
+        }
+
+        func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+            guard let config else { return 1 }
+            switch entries[row] {
+            case .header:
+                return Self.headerHeight
+            case .body(let index):
+                let file = config.files[index]
+                guard Self.hasDiff(file) else { return Self.noticeHeight }
+                if let height = heights[file.path] { return height }
+                // The table asks for every row's height up front; summing row
+                // heights is exact for unified and close for side by side,
+                // which pairs lines, and a file on screen reports its own.
+                let metrics = AppKitDiffLayoutMetrics.forFontSize(config.fontSize)
+                let height = (config.store.review?.diffRows(for: file) ?? []).reduce(1) { $0 + metrics.height(for: $1.row) }
+                heights[file.path] = height
+                return height
+            }
+        }
+
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            PlainRowView()
+        }
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            guard let config else { return nil }
+            let view: NSView
+            switch entries[row] {
+            case .header:
+                view = tableView.makeView(withIdentifier: .init("header"), owner: nil)
+                    ?? NSHostingView(rootView: AnyView(EmptyView()))
+            case .body(let index):
+                if Self.hasDiff(config.files[index]) {
+                    view = tableView.makeView(withIdentifier: .init("diff"), owner: nil) ?? makeSurface(config, file: config.files[index])
+                } else {
+                    view = tableView.makeView(withIdentifier: .init("notice"), owner: nil)
+                        ?? NSHostingView(rootView: AnyView(EmptyView()))
+                }
+            }
+            configure(view, row: row)
+            return view
+        }
+
+        private func makeSurface(_ config: StackedDiffsTable, file: DiffFile) -> NSView {
+            let surface = AppKitDiffSurfaceContainer(
+                store: config.store,
+                snapshot: AppKitDiffRenderSnapshot(
+                    file: file,
+                    rows: config.store.review?.diffRows(for: file) ?? [],
+                    metrics: .forFontSize(config.fontSize),
+                    sideBySide: config.sideBySide
+                ),
+                embedded: true
+            )
+            surface.identifier = .init("diff")
+            return surface
+        }
+
+        private func configure(_ view: NSView?, row: Int) {
+            guard let view, let config, entries.indices.contains(row) else { return }
+            switch entries[row] {
+            case .header(let index):
+                guard let hosting = view as? NSHostingView<AnyView> else { return }
+                hosting.identifier = .init("header")
+                hosting.rootView = AnyView(config.header(config.files[index]))
+            case .body(let index):
+                let file = config.files[index]
+                if let surface = view as? AppKitDiffSurfaceContainer {
+                    surface.reload(
+                        store: config.store,
+                        file: file,
+                        rows: config.store.review?.diffRows(for: file) ?? [],
+                        metrics: .forFontSize(config.fontSize),
+                        sideBySide: config.sideBySide
+                    )
+                    surface.onHeightChange = { [weak self] height in self?.heightChanged(path: file.path, to: height + 1) }
+                    let height = surface.contentHeight + 1
+                    DispatchQueue.main.async { [weak self] in self?.heightChanged(path: file.path, to: height) }
+                } else if let hosting = view as? NSHostingView<AnyView> {
+                    hosting.identifier = .init("notice")
+                    hosting.rootView = AnyView(
+                        Text(file.isBinary ? "Binary file" : file.tooLarge ? "Diff too large to show" : "No textual changes")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                    )
+                }
+            }
+        }
+
+        private func heightChanged(path: String, to height: CGFloat) {
+            guard heights[path] != height, let table, let config else { return }
+            heights[path] = height
+            if let row = entries.firstIndex(where: { if case .body(let i) = $0 { return config.files[i].path == path } else { return false } }) {
+                table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
+            }
+        }
+
+        private static func hasDiff(_ file: DiffFile) -> Bool {
+            !(file.isBinary || file.tooLarge || file.hunks.isEmpty)
+        }
+    }
+
+    /// No selection or group-row styling: the header draws its own bar.
+    private final class PlainRowView: NSTableRowView {
+        override func drawBackground(in dirtyRect: NSRect) {}
+        override func drawSelection(in dirtyRect: NSRect) {}
+        override func drawSeparator(in dirtyRect: NSRect) {}
     }
 }
