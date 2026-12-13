@@ -30,10 +30,7 @@ struct StackedDiffsView: View {
                                 fileBody(file, width: geo.size.width)
                             }
                         } header: {
-                            StackedFileHeader(store: store, file: file) {
-                                store.select(filePath: file.path)
-                                showCanvas = false
-                            }
+                            header(for: file)
                         }
                     }
                 }
@@ -41,6 +38,29 @@ struct StackedDiffsView: View {
         }
         .environment(\.diffFontSize, CGFloat(diffFontSize))
         .accessibilityIdentifier("stacked-diffs")
+    }
+
+    /// Plain values rather than the store, so a header does not re-render on
+    /// every unrelated store change, and the comment count is a lookup rather
+    /// than a scan of every file.
+    private func header(for file: DiffFile) -> StackedFileHeader {
+        let review = store.review
+        let comments = review?.fileIndexByPath[file.path].map { review?.sidebarItems[$0].threadCount ?? 0 } ?? 0
+        return StackedFileHeader(
+            path: file.path,
+            statusLetter: file.status.letter,
+            additions: file.additions,
+            deletions: file.deletions,
+            collapsed: store.isCollapsedInList(file),
+            isViewed: review?.viewed.contains(file.path) ?? false,
+            comments: comments,
+            toggleCollapsed: { store.toggleCollapsedInList(file) },
+            toggleViewed: { store.toggleViewedInList(file) },
+            open: {
+                store.select(filePath: file.path)
+                showCanvas = false
+            }
+        )
     }
 
     @ViewBuilder
@@ -112,26 +132,28 @@ struct StackedDiffsView: View {
 }
 
 private struct StackedFileHeader: View {
-    @ObservedObject var store: ReviewSessionStore
-    let file: DiffFile
+    let path: String
+    let statusLetter: String
+    let additions: Int
+    let deletions: Int
+    let collapsed: Bool
+    let isViewed: Bool
+    let comments: Int
+    let toggleCollapsed: () -> Void
+    let toggleViewed: () -> Void
     let open: () -> Void
 
     var body: some View {
-        let collapsed = store.isCollapsedInList(file)
-        let isViewed = store.review?.viewed.contains(file.path) ?? false
-        let comments = store.review?.sidebarItems.first { $0.path == file.path }?.threadCount ?? 0
         HStack(spacing: 8) {
-            Button {
-                store.toggleCollapsedInList(file)
-            } label: {
+            Button(action: toggleCollapsed) {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .rotationEffect(.degrees(collapsed ? 0 : 90))
-                    Text(file.status.letter)
+                    Text(statusLetter)
                         .font(.system(.caption, design: .monospaced).weight(.bold))
                         .foregroundStyle(.secondary)
-                    Text(file.path)
+                    Text(path)
                         .font(.system(.callout, design: .monospaced))
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -140,9 +162,9 @@ private struct StackedFileHeader: View {
             }
             .buttonStyle(.plain)
             .help(collapsed ? "Show this file's changes" : "Hide this file's changes")
-            .accessibilityIdentifier("stacked-file-toggle-\(file.path)")
+            .accessibilityIdentifier("stacked-file-toggle-\(path)")
             Spacer(minLength: 8)
-            Text(verbatim: "+\(file.additions) -\(file.deletions)")
+            Text(verbatim: "+\(additions) -\(deletions)")
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
             if comments > 0 {
@@ -150,12 +172,9 @@ private struct StackedFileHeader: View {
                     .font(.caption)
                     .foregroundStyle(.purple)
             }
-            Toggle("Viewed", isOn: Binding(
-                get: { isViewed },
-                set: { _ in store.toggleViewedInList(file) }
-            ))
-            .toggleStyle(.checkbox)
-            .accessibilityIdentifier("stacked-file-viewed-\(file.path)")
+            Toggle("Viewed", isOn: Binding(get: { isViewed }, set: { _ in toggleViewed() }))
+                .toggleStyle(.checkbox)
+                .accessibilityIdentifier("stacked-file-viewed-\(path)")
             Button("Open", action: open)
                 .help("Open this file's focused diff")
         }
