@@ -204,18 +204,41 @@ public struct AppKitDiffLayout {
 /// calculating different positions for the same diff.
 public struct AppKitDiffRenderSnapshot {
     public let file: DiffFile
+    /// The rows as laid out: in side by side, one per pair of lines.
     public let rows: [DiffDisplayRow]
+    /// The rows as handed in, to tell whether the diff changed.
+    public let sourceRows: [DiffDisplayRow]
     public let languageID: Int?
     public let layout: AppKitDiffLayout
+    let sideBySide: SideBySideSurfaceRows?
 
     public init(
         file: DiffFile,
         rows: [DiffDisplayRow],
         metrics: AppKitDiffLayoutMetrics = .default,
-        rowHeightOverrides: [DiffRowID: CGFloat] = [:]
+        rowHeightOverrides: [DiffRowID: CGFloat] = [:],
+        sideBySide: Bool = false
+    ) {
+        self.init(
+            file: file,
+            sourceRows: rows,
+            sideBySide: sideBySide ? SideBySideSurfaceRows(file: file, displayRows: rows) : nil,
+            metrics: metrics,
+            rowHeightOverrides: rowHeightOverrides
+        )
+    }
+
+    private init(
+        file: DiffFile,
+        sourceRows: [DiffDisplayRow],
+        sideBySide: SideBySideSurfaceRows?,
+        metrics: AppKitDiffLayoutMetrics,
+        rowHeightOverrides: [DiffRowID: CGFloat]
     ) {
         self.file = file
-        self.rows = rows
+        self.sourceRows = sourceRows
+        self.sideBySide = sideBySide
+        rows = sideBySide?.rows ?? sourceRows
         languageID = Highlighter.languageID(for: file.path)
         layout = AppKitDiffLayout(
             file: file,
@@ -225,10 +248,23 @@ public struct AppKitDiffRenderSnapshot {
         )
     }
 
+    public var isSideBySide: Bool { sideBySide != nil }
+
+    /// The laid-out row an ID lives in; in side by side the old line of a
+    /// pair shares its partner's row.
+    public func anchorID(for id: DiffRowID) -> DiffRowID {
+        sideBySide?.aliases[id] ?? id
+    }
+
+    public func rowIndex(for id: DiffRowID) -> Int? {
+        layout.rowIndex(for: anchorID(for: id))
+    }
+
     public func applyingRowHeightOverrides(_ overrides: [DiffRowID: CGFloat]) -> AppKitDiffRenderSnapshot {
         AppKitDiffRenderSnapshot(
             file: file,
-            rows: rows,
+            sourceRows: sourceRows,
+            sideBySide: sideBySide,
             metrics: layout.metrics,
             rowHeightOverrides: overrides
         )

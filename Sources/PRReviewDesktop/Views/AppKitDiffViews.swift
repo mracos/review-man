@@ -29,12 +29,15 @@ public struct AppKitDiffSurfaceView: NSViewRepresentable {
     /// Inside another scroll (the List overview): sized to the whole diff,
     /// passes vertical scrolling up, and does not take keyboard focus.
     public let embedded: Bool
+    /// Old and new next to each other, one pair of lines per row.
+    public let sideBySide: Bool
 
-    public init(store: ReviewSessionStore, file: DiffFile, fontSize: CGFloat = 12, embedded: Bool = false) {
+    public init(store: ReviewSessionStore, file: DiffFile, fontSize: CGFloat = 12, embedded: Bool = false, sideBySide: Bool = false) {
         self.store = store
         self.file = file
         self.fontSize = fontSize
         self.embedded = embedded
+        self.sideBySide = sideBySide
     }
 
     public func makeNSView(context: Context) -> AppKitDiffSurfaceContainer {
@@ -46,7 +49,8 @@ public struct AppKitDiffSurfaceView: NSViewRepresentable {
             store: store,
             file: file,
             rows: store.review?.diffRows(for: file) ?? [],
-            metrics: .forFontSize(fontSize)
+            metrics: .forFontSize(fontSize),
+            sideBySide: sideBySide
         )
     }
 
@@ -54,7 +58,8 @@ public struct AppKitDiffSurfaceView: NSViewRepresentable {
         AppKitDiffRenderSnapshot(
             file: file,
             rows: store.review?.diffRows(for: file) ?? [],
-            metrics: .forFontSize(fontSize)
+            metrics: .forFontSize(fontSize),
+            sideBySide: sideBySide
         )
     }
 }
@@ -221,6 +226,15 @@ private enum AppKitDiffTextBuilder {
 }
 
 /// The diff's fonts at one size, built once per draw pass.
+/// The side-by-side state of one pair row, worked out by the surface.
+private struct AppKitSideBySideCells {
+    let pair: SideBySideSurfaceRows.Pair
+    let oldSelected: Bool
+    let newSelected: Bool
+    let oldFind: Range<Int>?
+    let newFind: Range<Int>?
+}
+
 private struct AppKitDiffFonts {
     let code: NSFont
     let header: NSFont
@@ -244,8 +258,16 @@ private enum AppKitDiffRowRenderer {
         appearanceKey: String,
         selected: Bool = false,
         hovered: Bool = false,
-        textSelection: Range<Int>? = nil
+        textSelection: Range<Int>? = nil,
+        sideBySide: AppKitSideBySideCells? = nil
     ) {
+        if let sideBySide {
+            drawSideBySide(
+                sideBySide, file: file, rect: rect, cache: cache, languageID: languageID, palette: palette,
+                fonts: fonts, characterWidth: characterWidth, appearanceKey: appearanceKey, hovered: hovered
+            )
+            return
+        }
         switch row.row {
         case .hunkHeader(let hunkIndex):
             guard hunkIndex < file.hunks.count else { return }
@@ -332,6 +354,85 @@ private enum AppKitDiffRowRenderer {
         case .empty:
             drawMarkerRow("No changes", in: rect, color: palette.comment, font: fonts.header)
         }
+    }
+
+    /// The narrowest a side-by-side column gets: its gutter plus the
+    /// longest line, so long lines scroll rather than spill into the other.
+    static func sideBySideColumnWidth(file: DiffFile, characterWidth: CGFloat) -> CGFloat {
+        let longest = file.hunks.reduce(0) { maximum, hunk in hunk.lines.reduce(maximum) { max($0, $1.content.count) } }
+        return sideBySideGutterWidth(file: file, characterWidth: characterWidth) + CGFloat(longest) * characterWidth + 24
+    }
+
+    private static func sideBySideGutterWidth(file: DiffFile, characterWidth: CGFloat) -> CGFloat {
+        CGFloat(file.gutterDigits + 2) * characterWidth + 10
+    }
+
+    /// One pair row: the old line on the left, the new on the right, each
+    /// clipped to its half, and an empty cell where a side has no line.
+    private static func drawSideBySide(
+        _ cells: AppKitSideBySideCells,
+        file: DiffFile,
+        rect: NSRect,
+        cache: AppKitDiffTextCache,
+        languageID: Int?,
+        palette: AppKitDiffPalette,
+        fonts: AppKitDiffFonts,
+        characterWidth: CGFloat,
+        appearanceKey: String,
+        hovered: Bool
+    ) {
+        let half = (rect.width / 2).rounded(.down)
+        let gutterWidth = sideBySideGutterWidth(file: file, characterWidth: characterWidth)
+        for isOld in [true, false] {
+            let cell = NSRect(x: isOld ? rect.minX : rect.minX + half + 1, y: rect.minY, width: half - (isOld ? 0 : 1), height: rect.height)
+            guard let index = isOld ? cells.pair.old : cells.pair.new,
+                  let id = isOld ? cells.pair.oldID : cells.pair.newID,
+                  let line = file.line(at: cells.pair.hunk, index) else {
+                palette.gutterBackground.withAlphaComponent(0.35).setFill()
+                cell.fill()
+                continue
+            }
+            switch line.kind {
+            case .added: palette.addedBackground.setFill()
+            case .removed: palette.removedBackground.setFill()
+            case .context: NSColor.clear.setFill()
+            }
+            cell.fill()
+            if isOld ? cells.oldSelected : cells.newSelected {
+                palette.selectionBackground.setFill()
+                cell.fill()
+            } else if hovered {
+                palette.hoverBackground.setFill()
+                cell.fill()
+            }
+            NSGraphicsContext.saveGraphicsState()
+            cell.clip()
+            palette.gutterBackground.withAlphaComponent(0.5).setFill()
+            NSRect(x: cell.minX, y: cell.minY, width: gutterWidth, height: cell.height).fill()
+            let number = (isOld ? line.oldLine : line.newLine).map(String.init) ?? ""
+            drawText(
+                number,
+                in: NSRect(x: cell.minX + 4, y: cell.minY + 2, width: gutterWidth - 8, height: cell.height - 4),
+                font: fonts.code,
+                color: palette.gutterForeground,
+                alignment: .right
+            )
+            let textX = cell.minX + gutterWidth + 8
+            if let find = isOld ? cells.oldFind : cells.newFind, !find.isEmpty {
+                let from = textX + width(of: line.content, upTo: find.lowerBound, font: fonts.code)
+                let to = textX + width(of: line.content, upTo: find.upperBound, font: fonts.code)
+                NSColor.selectedTextBackgroundColor.setFill()
+                NSRect(x: from, y: cell.minY, width: to - from, height: cell.height).fill()
+            }
+            cache.value(for: id, line: line, languageID: languageID, palette: palette, font: fonts.code, appearanceKey: appearanceKey)
+                .draw(
+                    with: NSRect(x: textX, y: cell.minY + 2, width: max(0, cell.maxX - textX - 8), height: cell.height - 4),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading]
+                )
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        NSColor.separatorColor.setFill()
+        NSRect(x: rect.minX + half, y: rect.minY, width: 1, height: rect.height).fill()
     }
 
     static func gutterWidth(file: DiffFile, characterWidth: CGFloat) -> CGFloat {
@@ -517,8 +618,8 @@ public final class AppKitDiffSurfaceContainer: NSView {
         surface.updateViewportWidth(scrollView.contentView.bounds.width)
     }
 
-    public func reload(store: ReviewSessionStore, file: DiffFile, rows: [DiffDisplayRow], metrics: AppKitDiffLayoutMetrics) {
-        if surface.reload(store: store, file: file, rows: rows, metrics: metrics) {
+    public func reload(store: ReviewSessionStore, file: DiffFile, rows: [DiffDisplayRow], metrics: AppKitDiffLayoutMetrics, sideBySide: Bool = false) {
+        if surface.reload(store: store, file: file, rows: rows, metrics: metrics, sideBySide: sideBySide) {
             needsLayout = true
         }
     }
@@ -591,18 +692,19 @@ private final class AppKitDiffSurfaceNSView: NSView {
     /// sidebar filter, a hover elsewhere); only rebuild the layout and drop
     /// the rendered text when the diff itself changed. Returns whether it did.
     @discardableResult
-    func reload(store: ReviewSessionStore, file: DiffFile, rows: [DiffDisplayRow], metrics: AppKitDiffLayoutMetrics) -> Bool {
-        guard baseSnapshot.layout.metrics != metrics || baseSnapshot.rows != rows || baseSnapshot.file != file else {
+    func reload(store: ReviewSessionStore, file: DiffFile, rows: [DiffDisplayRow], metrics: AppKitDiffLayoutMetrics, sideBySide: Bool) -> Bool {
+        guard baseSnapshot.layout.metrics != metrics || baseSnapshot.isSideBySide != sideBySide
+                || baseSnapshot.sourceRows != rows || baseSnapshot.file != file else {
             applyStoreState(store)
             return false
         }
-        reload(store: store, snapshot: AppKitDiffRenderSnapshot(file: file, rows: rows, metrics: metrics))
+        reload(store: store, snapshot: AppKitDiffRenderSnapshot(file: file, rows: rows, metrics: metrics, sideBySide: sideBySide))
         return true
     }
 
     func reload(store: ReviewSessionStore, snapshot: AppKitDiffRenderSnapshot) {
         let fileChanged = baseSnapshot.file.path != snapshot.file.path
-        if fileChanged || baseSnapshot.rows.count != snapshot.rows.count {
+        if fileChanged || baseSnapshot.rows.count != snapshot.rows.count || baseSnapshot.isSideBySide != snapshot.isSideBySide {
             textSelection = nil
         }
         self.store = store
@@ -633,7 +735,8 @@ private final class AppKitDiffSurfaceNSView: NSView {
         self.renderedSelection = store.selection.rowID
         if store.findMatch != renderedFindMatch {
             renderedFindMatch = store.findMatch
-            if let match = store.findMatch, let index = snapshot.layout.rowIndex(for: match.rowID) {
+            // Side by side draws the match on its own side instead.
+            if let match = store.findMatch, !snapshot.isSideBySide, let index = snapshot.rowIndex(for: match.rowID) {
                 textSelection = DiffTextSelection(
                     anchor: .init(row: index, offset: match.range.lowerBound),
                     head: .init(row: index, offset: match.range.upperBound)
@@ -658,7 +761,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
     func scroll(to rowID: DiffRowID, alignment: CGFloat) {
         guard let scrollView = enclosingScrollView,
               let originY = snapshot.layout.scrollOrigin(
-                  for: rowID,
+                  for: snapshot.anchorID(for: rowID),
                   viewportHeight: scrollView.contentView.bounds.height,
                   alignment: alignment
               ) else { return }
@@ -765,7 +868,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
     /// Where a point falls in the code: past the last row it clamps to the
     /// end, and on a non-code row (hunk header, comment) to that row's start.
     private func textPosition(at point: NSPoint) -> DiffTextSelection.Position? {
-        guard !snapshot.rows.isEmpty else { return nil }
+        guard !snapshot.rows.isEmpty, !snapshot.isSideBySide else { return nil }
         let index: Int
         if let positioned = snapshot.layout.row(atY: point.y), let found = snapshot.layout.rowIndex(for: positioned.id) {
             index = found
@@ -793,7 +896,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
         guard let hit = lineHit(at: event), let store else { return nil }
         selectOwnFile()
         contextMenuPosition = (hit.hunkIndex, hit.lineIndex)
-        store.selection.rowID = hit.positioned.id
+        store.selection.rowID = hit.rowID
         updateAccessibilityRows()
         NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         needsDisplay = true
@@ -963,19 +1066,29 @@ private final class AppKitDiffSurfaceNSView: NSView {
         return hunkIndex
     }
 
+    /// The line under the pointer; in side by side, the one on the side
+    /// clicked, and nil over an empty cell.
     private func lineHit(at event: NSEvent) -> (
         positioned: AppKitDiffLayout.PositionedRow,
         hunkIndex: Int,
         lineIndex: Int,
-        line: DiffLine
+        line: DiffLine,
+        rowID: DiffRowID
     )? {
         let point = convert(event.locationInWindow, from: nil)
         guard let positioned = snapshot.layout.row(atY: point.y),
-              case .line(let hunkIndex, let lineIndex) = positioned.row.row,
-              let line = snapshot.file.line(at: hunkIndex, lineIndex) else {
+              case .line(let hunkIndex, let lineIndex) = positioned.row.row else {
             return nil
         }
-        return (positioned, hunkIndex, lineIndex, line)
+        if let pair = snapshot.sideBySide?.pairs[positioned.id] {
+            let onOld = point.x < bounds.width / 2
+            guard let index = onOld ? pair.old : pair.new,
+                  let id = onOld ? pair.oldID : pair.newID,
+                  let line = snapshot.file.line(at: pair.hunk, index) else { return nil }
+            return (positioned, pair.hunk, index, line, id)
+        }
+        guard let line = snapshot.file.line(at: hunkIndex, lineIndex) else { return nil }
+        return (positioned, hunkIndex, lineIndex, line, positioned.id)
     }
 
     /// Every clip view above, not just the nearest: in the List overview it
@@ -1239,9 +1352,26 @@ private final class AppKitDiffSurfaceNSView: NSView {
                 appearanceKey: appearance.key,
                 selected: store?.selection.rowID == positioned.id,
                 hovered: hoveredRowID == positioned.id,
-                textSelection: selectedRange(inRow: index, positioned.row)
+                textSelection: selectedRange(inRow: index, positioned.row),
+                sideBySide: sideBySideCells(for: positioned.id)
             )
         }
+    }
+
+    /// What the side-by-side renderer needs for a pair row: which side is
+    /// selected and where the find match is.
+    private func sideBySideCells(for id: DiffRowID) -> AppKitSideBySideCells? {
+        guard let pair = snapshot.sideBySide?.pairs[id] else { return nil }
+        let selected = store?.selection.rowID
+        let match = store?.findMatch
+        func side(_ rowID: DiffRowID?) -> Bool { rowID != nil && (selected == rowID) }
+        return AppKitSideBySideCells(
+            pair: pair,
+            oldSelected: side(pair.oldID),
+            newSelected: side(pair.newID),
+            oldFind: match.flatMap { $0.rowID == pair.oldID ? $0.range : nil },
+            newFind: match.flatMap { $0.rowID == pair.newID ? $0.range : nil }
+        )
     }
 
     private func selectedRange(inRow index: Int, _ row: DiffDisplayRow) -> Range<Int>? {
@@ -1251,7 +1381,10 @@ private final class AppKitDiffSurfaceNSView: NSView {
     }
 
     private func updateFrameSize(viewportWidth: CGFloat) {
-        let width = max(snapshot.layout.contentWidth, viewportWidth)
+        let contentWidth = snapshot.isSideBySide
+            ? 2 * AppKitDiffRowRenderer.sideBySideColumnWidth(file: snapshot.file, characterWidth: snapshot.layout.metrics.characterWidth) + 1
+            : snapshot.layout.contentWidth
+        let width = max(contentWidth, viewportWidth)
         let height = snapshot.layout.contentHeight
         guard frame.size.width != width || frame.size.height != height else { return }
         let heightChanged = frame.size.height != height

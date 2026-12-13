@@ -21,17 +21,15 @@ struct StackedDiffsView: View {
     @AppStorage(DiffTextSize.key) private var diffFontSize = Double(DiffTextSize.defaultSize)
 
     var body: some View {
-        GeometryReader { geo in
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    ForEach(files, id: \.path) { file in
-                        Section {
-                            if !store.isCollapsedInList(file) {
-                                fileBody(file, width: geo.size.width)
-                            }
-                        } header: {
-                            header(for: file)
+        ScrollView(.vertical) {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                ForEach(files, id: \.path) { file in
+                    Section {
+                        if !store.isCollapsedInList(file) {
+                            fileBody(file)
                         }
+                    } header: {
+                        header(for: file)
                     }
                 }
             }
@@ -64,7 +62,7 @@ struct StackedDiffsView: View {
     }
 
     @ViewBuilder
-    private func fileBody(_ file: DiffFile, width: CGFloat) -> some View {
+    private func fileBody(_ file: DiffFile) -> some View {
         if file.isBinary || file.tooLarge || file.hunks.isEmpty {
             Text(file.isBinary ? "Binary file" : file.tooLarge ? "Diff too large to show" : "No textual changes")
                 .font(.caption)
@@ -72,62 +70,14 @@ struct StackedDiffsView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
         } else {
-            if presentation == .sideBySide {
-                ScrollView(.horizontal) {
-                    sideBySideRows(
-                        file,
-                        displayRows: store.review?.diffRows(for: file) ?? [],
-                        languageID: Highlighter.languageID(for: file.path),
-                        width: width
-                    )
-                }
-            } else {
-                // The focused diff's AppKit surface: it draws only what is on
-                // screen, where SwiftUI rows are each built as they scroll in.
-                AppKitDiffSurfaceView(store: store, file: file, fontSize: CGFloat(diffFontSize), embedded: true)
-            }
+            // The focused diff's AppKit surface: it draws only what is on
+            // screen, where SwiftUI rows are each built as they scroll in.
+            AppKitDiffSurfaceView(
+                store: store, file: file, fontSize: CGFloat(diffFontSize),
+                embedded: true, sideBySide: presentation == .sideBySide
+            )
         }
         Divider()
-    }
-
-    /// Before and After next to each other, one half each, with the hunk
-    /// headers and comment threads spanning both.
-    private func sideBySideRows(_ file: DiffFile, displayRows: [DiffDisplayRow], languageID: Int?, width: CGFloat) -> some View {
-        let column = max(SideBySideDiffLayout.minimumColumnWidth(for: file), ((width - 1) / 2).rounded(.down))
-        return LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(SideBySideDiffLayout.rows(file: file, displayRows: displayRows)) { row in
-                switch row {
-                case .hunk(let hunkIndex):
-                    HunkHeaderView(hunk: file.hunks[hunkIndex], hiddenAbove: file.hiddenLinesAbove(hunk: hunkIndex)) { all in
-                        store.expandContext(path: file.path, aboveHunk: hunkIndex, all: all)
-                    }
-                    .frame(width: column * 2 + 1, alignment: .leading)
-                case .lines(let hunkIndex, let oldLineIndex, let newLineIndex):
-                    HStack(spacing: 0) {
-                        sideCell(file, hunkIndex: hunkIndex, lineIndex: oldLineIndex, side: .old, languageID: languageID, width: column)
-                        Divider().frame(height: 18)
-                        sideCell(file, hunkIndex: hunkIndex, lineIndex: newLineIndex, side: .new, languageID: languageID, width: column)
-                    }
-                case .supplementary(let displayRow):
-                    DiffRowView(store: store, file: file, displayRow: displayRow, languageID: languageID)
-                        .frame(width: column * 2 + 1, alignment: .leading)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func sideCell(_ file: DiffFile, hunkIndex: Int, lineIndex: Int?, side: SideBySideDiffLineCell.Side, languageID: Int?, width: CGFloat) -> some View {
-        if let lineIndex, let line = file.line(at: hunkIndex, lineIndex) {
-            SideBySideDiffLineCell(
-                store: store, file: file, line: line, hunkIndex: hunkIndex,
-                lineIndex: lineIndex, languageID: languageID, side: side
-            )
-            .frame(width: width, height: 18, alignment: .leading)
-            .clipped()
-        } else {
-            Color.clear.frame(width: width, height: 18)
-        }
     }
 }
 

@@ -61,19 +61,22 @@ public struct DiffView: View {
                 message: "\(file.path) has no textual changes to display."
             )
             .accessibilityIdentifier("empty-file-state")
-        } else if presentation == .sideBySide {
-            SideBySideDiffView(store: store, file: file)
-                .onAppear { diffDidAppear() }
-                .onDisappear { store.performance.diffDidDisappear(path: file.path) }
         } else {
-            switch AppKitDiffSpike.mode {
-            case .disabled:
-                diffScroll
-            case .surface:
-                AppKitDiffSurfaceView(store: store, file: file, fontSize: CGFloat(diffFontSize))
-                    .accessibilityIdentifier("diff-pane-appkit-surface")
+            switch (AppKitDiffSpike.mode, presentation) {
+            case (.disabled, .sideBySide):
+                SideBySideDiffView(store: store, file: file)
                     .onAppear { diffDidAppear() }
                     .onDisappear { store.performance.diffDidDisappear(path: file.path) }
+            case (.disabled, _):
+                diffScroll
+            case (.surface, _):
+                AppKitDiffSurfaceView(
+                    store: store, file: file, fontSize: CGFloat(diffFontSize),
+                    sideBySide: presentation == .sideBySide
+                )
+                .accessibilityIdentifier("diff-pane-appkit-surface")
+                .onAppear { diffDidAppear() }
+                .onDisappear { store.performance.diffDidDisappear(path: file.path) }
             }
         }
     }

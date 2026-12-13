@@ -213,6 +213,13 @@ final class ScreenshotRenderTests: XCTestCase {
         }
     }
 
+    func testListOverviewSideBySide() throws {
+        let store = try loadedStore()
+        try render("list-overview-side-by-side", size: CGSize(width: 1100, height: 560)) {
+            StackedDiffsView(store: store, files: store.review!.files, presentation: .sideBySide, showCanvas: .constant(true))
+        }
+    }
+
     private func loadedStore() throws -> ReviewSessionStore {
         let store = ReviewSessionStore(service: ScreenshotService(), persistence: ScreenshotPersistence())
         store.open(reference: "acme/review-app#42")
