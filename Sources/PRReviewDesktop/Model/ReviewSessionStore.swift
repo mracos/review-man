@@ -43,6 +43,7 @@ public final class ReviewSessionStore: ObservableObject {
     /// Find matches for one query in one file, with the file's row order;
     /// the bar re-renders on every keystroke and every move between matches.
     var findCache: FindCache?
+    var findTask: Task<Void, Never>?
     @Published public var selection = ReviewSelection()
     @Published public var sidebarSearch = ""
     /// Leaves viewed files out of the sidebar, so it lists what is left to
@@ -167,6 +168,7 @@ public final class ReviewSessionStore: ObservableObject {
         submitTask?.cancel()
         actionStateTask?.cancel()
         actionTask?.cancel()
+        findTask?.cancel()
         pendingDraftSave?.cancel()
         pendingViewedSave?.cancel()
         pendingHiddenReviewersSave?.cancel()

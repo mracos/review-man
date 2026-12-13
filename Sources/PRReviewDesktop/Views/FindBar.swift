@@ -24,6 +24,10 @@ struct FindBar: View {
                     .font(.caption)
                     .foregroundStyle(position.count == 0 ? .red : .secondary)
                     .monospacedDigit()
+            } else if !store.findQuery.isEmpty {
+                Text(verbatim: "Searching...")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Button { store.findPrevious() } label: { Image(systemName: "chevron.up") }
                 .help("Previous match (Shift-Cmd-G)")

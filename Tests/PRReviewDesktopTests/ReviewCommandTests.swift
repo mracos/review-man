@@ -407,6 +407,28 @@ final class ReviewCommandTests: XCTestCase {
     }
 
     @MainActor
+    func testFindInALargeFileSearchesInTheBackground() {
+        let count = ReviewSessionStore.backgroundFindLineCount + 500
+        let added = (1...count).map { "+line \($0)" }.joined(separator: "\n")
+        let store = makeLoadedStore(diff: """
+        diff --git a/Big.swift b/Big.swift
+        --- a/Big.swift
+        +++ b/Big.swift
+        @@ -0,0 +1,\(count) @@
+        \(added)
+        """)
+        store.beginFind()
+
+        store.setFindQuery("LINE \(count)")
+        XCTAssertNil(store.findMatch, "large files are searched after a pause, off the main thread")
+        XCTAssertNil(store.findMatchPosition)
+
+        waitFor { store.findMatch != nil }
+        XCTAssertEqual(found(store), "line \(count)@0..<\("line \(count)".count)")
+        XCTAssertEqual(store.findMatchPosition?.count, 1)
+    }
+
+    @MainActor
     func testFindReportsNoMatchAndClearsOnEnd() {
         let store = makeLoadedStore()
         store.beginFind()
