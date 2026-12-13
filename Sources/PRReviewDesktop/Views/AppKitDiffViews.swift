@@ -26,15 +26,19 @@ public struct AppKitDiffSurfaceView: NSViewRepresentable {
     @ObservedObject public var store: ReviewSessionStore
     public let file: DiffFile
     public let fontSize: CGFloat
+    /// Inside another scroll (the List overview): sized to the whole diff,
+    /// passes vertical scrolling up, and does not take keyboard focus.
+    public let embedded: Bool
 
-    public init(store: ReviewSessionStore, file: DiffFile, fontSize: CGFloat = 12) {
+    public init(store: ReviewSessionStore, file: DiffFile, fontSize: CGFloat = 12, embedded: Bool = false) {
         self.store = store
         self.file = file
         self.fontSize = fontSize
+        self.embedded = embedded
     }
 
     public func makeNSView(context: Context) -> AppKitDiffSurfaceContainer {
-        AppKitDiffSurfaceContainer(store: store, snapshot: snapshot)
+        AppKitDiffSurfaceContainer(store: store, snapshot: snapshot, embedded: embedded)
     }
 
     public func updateNSView(_ nsView: AppKitDiffSurfaceContainer, context: Context) {
@@ -478,14 +482,18 @@ public final class AppKitDiffSurfaceContainer: NSView {
     private let scrollView: NSScrollView
     private let surface: AppKitDiffSurfaceNSView
 
-    public init(store: ReviewSessionStore, snapshot: AppKitDiffRenderSnapshot) {
-        scrollView = NSScrollView(frame: .zero)
+    private let embedded: Bool
+
+    public init(store: ReviewSessionStore, snapshot: AppKitDiffRenderSnapshot, embedded: Bool = false) {
+        self.embedded = embedded
+        scrollView = embedded ? HorizontalOnlyScrollView(frame: .zero) : NSScrollView(frame: .zero)
         surface = AppKitDiffSurfaceNSView(store: store, snapshot: snapshot)
+        surface.takesFocusOnAppear = !embedded
         super.init(frame: .zero)
         wantsLayer = true
         addSubview(scrollView)
         scrollView.documentView = surface
-        scrollView.hasVerticalScroller = true
+        scrollView.hasVerticalScroller = !embedded
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
@@ -496,6 +504,12 @@ public final class AppKitDiffSurfaceContainer: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Embedded, the container is as tall as the diff so the outer scroll
+    /// owns vertical scrolling.
+    public override var intrinsicContentSize: NSSize {
+        embedded ? NSSize(width: NSView.noIntrinsicMetric, height: surface.frame.height) : super.intrinsicContentSize
+    }
 
     public override func layout() {
         super.layout()
@@ -509,8 +523,26 @@ public final class AppKitDiffSurfaceContainer: NSView {
         }
     }
 
+    /// The surface's height changed (new rows, a comment overlay resized).
+    func surfaceHeightChanged() {
+        if embedded { invalidateIntrinsicContentSize() }
+    }
+
     public func scroll(to rowID: DiffRowID, alignment: CGFloat = 0.5) {
         surface.scroll(to: rowID, alignment: alignment)
+    }
+}
+
+/// Keeps horizontal scrolling for long lines and hands vertical scrolling to
+/// the enclosing scroll, so a file in the List overview does not trap the
+/// wheel.
+private final class HorizontalOnlyScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
+            nextResponder?.scrollWheel(with: event)
+        } else {
+            super.scrollWheel(with: event)
+        }
     }
 }
 
@@ -528,7 +560,8 @@ private final class AppKitDiffSurfaceNSView: NSView {
     private var textSelection: DiffTextSelection?
     private var renderedFindMatch: DiffFindMatch?
     private var trackingArea: NSTrackingArea?
-    private var boundsObserver: NSObjectProtocol?
+    private var boundsObservers: [NSObjectProtocol] = []
+    var takesFocusOnAppear = true
     private var isUpdatingHostedRows = false
 
     init(store: ReviewSessionStore, snapshot: AppKitDiffRenderSnapshot) {
@@ -547,7 +580,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
-        if let boundsObserver {
+        for boundsObserver in boundsObservers {
             NotificationCenter.default.removeObserver(boundsObserver)
         }
     }
@@ -643,7 +676,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
             guard let self else { return }
             self.installBoundsObserver()
             self.updateHostedRows()
-            self.window?.makeFirstResponder(self)
+            if self.takesFocusOnAppear { self.window?.makeFirstResponder(self) }
         }
     }
 
@@ -695,6 +728,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
             needsDisplay = true
         }
         guard let hit = lineHit(at: event) else { return }
+        selectOwnFile()
         selectLine(
             hunkIndex: hit.hunkIndex,
             lineIndex: hit.lineIndex,
@@ -710,6 +744,13 @@ private final class AppKitDiffSurfaceNSView: NSView {
         selection.head = position
         textSelection = selection
         needsDisplay = true
+    }
+
+    /// In the List overview every file has its own surface, and a click in
+    /// one that is not the selected file has to select it first.
+    private func selectOwnFile() {
+        guard let store, store.selection.filePath != snapshot.file.path else { return }
+        store.select(filePath: snapshot.file.path)
     }
 
     @objc func copy(_ sender: Any?) {
@@ -750,6 +791,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let hit = lineHit(at: event), let store else { return nil }
+        selectOwnFile()
         contextMenuPosition = (hit.hunkIndex, hit.lineIndex)
         store.selection.rowID = hit.positioned.id
         updateAccessibilityRows()
@@ -936,15 +978,23 @@ private final class AppKitDiffSurfaceNSView: NSView {
         return (positioned, hunkIndex, lineIndex, line)
     }
 
+    /// Every clip view above, not just the nearest: in the List overview it
+    /// is the outer scroll that brings comment rows into view.
     private func installBoundsObserver() {
-        guard boundsObserver == nil,
-              let clipView = enclosingScrollView?.contentView else { return }
-        boundsObserver = NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification,
-            object: clipView,
-            queue: .main
-        ) { [weak self] _ in
-            self?.updateHostedRows()
+        guard boundsObservers.isEmpty else { return }
+        var ancestor = superview
+        while let view = ancestor {
+            if let clipView = view as? NSClipView {
+                clipView.postsBoundsChangedNotifications = true
+                boundsObservers.append(NotificationCenter.default.addObserver(
+                    forName: NSView.boundsDidChangeNotification,
+                    object: clipView,
+                    queue: .main
+                ) { [weak self] _ in
+                    self?.updateHostedRows()
+                })
+            }
+            ancestor = view.superview
         }
     }
 
@@ -1204,6 +1254,10 @@ private final class AppKitDiffSurfaceNSView: NSView {
         let width = max(snapshot.layout.contentWidth, viewportWidth)
         let height = snapshot.layout.contentHeight
         guard frame.size.width != width || frame.size.height != height else { return }
+        let heightChanged = frame.size.height != height
         setFrameSize(NSSize(width: width, height: height))
+        if heightChanged {
+            (enclosingScrollView?.superview as? AppKitDiffSurfaceContainer)?.surfaceHeightChanged()
+        }
     }
 }

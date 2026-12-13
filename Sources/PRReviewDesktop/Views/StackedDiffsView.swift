@@ -52,20 +52,19 @@ struct StackedDiffsView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
         } else {
-            let languageID = Highlighter.languageID(for: file.path)
-            let displayRows = store.review?.diffRows(for: file) ?? []
-            ScrollView(.horizontal) {
-                if presentation == .sideBySide {
-                    sideBySideRows(file, displayRows: displayRows, languageID: languageID, width: width)
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(displayRows) { row in
-                            DiffRowView(store: store, file: file, displayRow: row, languageID: languageID)
-                                .frame(minWidth: width, alignment: .leading)
-                                .id(row.id)
-                        }
-                    }
+            if presentation == .sideBySide {
+                ScrollView(.horizontal) {
+                    sideBySideRows(
+                        file,
+                        displayRows: store.review?.diffRows(for: file) ?? [],
+                        languageID: Highlighter.languageID(for: file.path),
+                        width: width
+                    )
                 }
+            } else {
+                // The focused diff's AppKit surface: it draws only what is on
+                // screen, where SwiftUI rows are each built as they scroll in.
+                AppKitDiffSurfaceView(store: store, file: file, fontSize: CGFloat(diffFontSize), embedded: true)
             }
         }
         Divider()
