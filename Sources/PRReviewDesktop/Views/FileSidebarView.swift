@@ -35,10 +35,9 @@ public struct FileSidebarView: View {
     }
 
     public var body: some View {
-        let fileRows = FileSidebarTreeNode.visibleRows(
-            of: FileSidebarTreeNode.build(from: store.filteredSidebarItems),
-            collapsed: collapsedFolderPaths
-        )
+        let tree = FileSidebarTreeNode.build(from: store.filteredSidebarItems)
+        let fileRows = FileSidebarTreeNode.visibleRows(of: tree, collapsed: collapsedFolderPaths)
+        let menu = SidebarMenuContext(summary: store.sidebarSummary, shownFolderIDs: FileSidebarTreeNode.folderIDs(in: tree))
 
         VStack(spacing: 0) {
             fileFilter
@@ -94,7 +93,8 @@ public struct FileSidebarView: View {
                             node: row.node,
                             depth: row.depth,
                             collapsedFolderPaths: $collapsedFolderPaths,
-                            highlightedSearchPath: highlightedSearchPath
+                            highlightedSearchPath: highlightedSearchPath,
+                            menu: menu
                         )
                     }
                 }
@@ -223,7 +223,7 @@ public struct FileSidebarView: View {
 
     /// Collapses every folder, or expands them all once everything is folded.
     private var collapseAllButton: some View {
-        let all = FileSidebarTreeNode.folderIDs(from: store.review?.sidebarItems ?? [])
+        let all = store.sidebarSummary.allFolderIDs
         let allCollapsed = !all.isEmpty && all.isSubset(of: collapsedFolderPaths)
         return Button {
             collapsedFolderPaths = allCollapsed ? [] : all
@@ -271,13 +271,14 @@ private struct SidebarFileTreeRow: View {
     let depth: Int
     @Binding var collapsedFolderPaths: Set<String>
     let highlightedSearchPath: String?
+    let menu: SidebarMenuContext
 
     private static let indent: CGFloat = 14
 
     var body: some View {
         if let item = node.item {
             let isBestSearchMatch = item.path == highlightedSearchPath
-            SidebarFileItemRow(store: store, item: item, displayName: node.name)
+            SidebarFileItemRow(store: store, item: item, displayName: node.name, counts: menu.counts)
                 // Lines files up with their folder's name, past the chevron.
                 .padding(.leading, CGFloat(depth) * Self.indent + (depth > 0 ? Self.indent : 0))
                 .tag(item.path)
@@ -298,7 +299,7 @@ private struct SidebarFileTreeRow: View {
             .onTapGesture(perform: toggleFolderExpansion)
             .contextMenu {
                 let scope = BulkViewedScope.folder(node.path)
-                let unviewed = store.viewedChangeCount(scope, viewed: true)
+                let unviewed = menu.counts.unviewed(inFolder: node.path)
                 if unviewed > 0 {
                     Button("Mark \(node.name) Viewed (\(unviewed))" as String) { store.setViewed(scope, viewed: true) }
                 }
@@ -309,14 +310,12 @@ private struct SidebarFileTreeRow: View {
                 Button(folderExpansion.wrappedValue ? "Collapse \(node.name)" : "Expand \(node.name)" as String) {
                     toggleFolderExpansion()
                 }
-                let siblings = FileSidebarTreeNode.siblingFolderIDs(of: node.path, in: store.filteredSidebarItems)
+                let siblings = FileSidebarTreeNode.siblingFolderIDs(of: node.path, among: menu.shownFolderIDs)
                 if siblings.count > 1 {
                     Button("Collapse \(node.name) and Sibling Folders" as String) { collapsedFolderPaths.formUnion(siblings) }
                     Button("Expand \(node.name) and Sibling Folders" as String) { collapsedFolderPaths.subtract(siblings) }
                 }
-                Button("Collapse All Folders" as String) {
-                    collapsedFolderPaths = FileSidebarTreeNode.folderIDs(from: store.review?.sidebarItems ?? [])
-                }
+                Button("Collapse All Folders" as String) { collapsedFolderPaths = menu.allFolderIDs }
                 Button("Expand All Folders" as String) { collapsedFolderPaths.removeAll() }
             }
             .accessibilityElement(children: .combine)
@@ -368,6 +367,7 @@ private struct SidebarFileItemRow: View {
     @ObservedObject var store: ReviewSessionStore
     let item: FileSidebarItem
     let displayName: String
+    let counts: SidebarViewedCounts
 
     var body: some View {
         HStack(spacing: 6) {
@@ -435,7 +435,7 @@ private struct SidebarFileItemRow: View {
             }
             if let ext = BulkViewedScope.fileExtension(of: item.path) {
                 let scope = BulkViewedScope.fileExtension(ext)
-                let count = store.viewedChangeCount(scope, viewed: true)
+                let count = counts.unviewed(withExtension: ext)
                 if count > 0 {
                     Button("Mark All .\(ext) Files Viewed (\(count))" as String) {
                         store.setViewed(scope, viewed: true)
@@ -490,6 +490,50 @@ struct FileSidebarRow: Identifiable {
 /// A lightweight, pure representation of the sidebar tree. Its builder runs
 /// over the already filtered items, so each visible folder contains only the
 /// matching files and exposes an accurate badge count.
+/// Unviewed files per folder (at any depth) and per extension, counted in
+/// one pass so row menus do not each scan every file of a big pull request.
+struct SidebarViewedCounts {
+    private var byFolder: [String: Int] = [:]
+    private var byExtension: [String: Int] = [:]
+
+    init(items: [FileSidebarItem]) {
+        for item in items where !item.isViewed {
+            FileSidebarTreeNode.forEachFolder(of: item.path) { byFolder[String($0), default: 0] += 1 }
+            if let ext = BulkViewedScope.fileExtension(of: item.path) {
+                byExtension[ext, default: 0] += 1
+            }
+        }
+    }
+
+    func unviewed(inFolder folder: String) -> Int { byFolder[folder] ?? 0 }
+
+    func unviewed(withExtension ext: String) -> Int { byExtension[ext] ?? 0 }
+}
+
+/// Counts and folders over every file of the review, cached by the store.
+struct SidebarSummary {
+    let counts: SidebarViewedCounts
+    let allFolderIDs: Set<String>
+
+    init(items: [FileSidebarItem]) {
+        counts = SidebarViewedCounts(items: items)
+        allFolderIDs = FileSidebarTreeNode.folderIDs(from: items)
+    }
+}
+
+/// What the row menus need, gathered once per sidebar render.
+struct SidebarMenuContext {
+    let counts: SidebarViewedCounts
+    let allFolderIDs: Set<String>
+    let shownFolderIDs: Set<String>
+
+    init(summary: SidebarSummary, shownFolderIDs: Set<String>) {
+        counts = summary.counts
+        allFolderIDs = summary.allFolderIDs
+        self.shownFolderIDs = shownFolderIDs
+    }
+}
+
 struct FileSidebarTreeNode: Identifiable, Equatable {
     let id: String
     let path: String
@@ -499,7 +543,7 @@ struct FileSidebarTreeNode: Identifiable, Equatable {
     let fileCount: Int
 
     static func build(from items: [FileSidebarItem]) -> [FileSidebarTreeNode] {
-        build(items, depth: 0, folderPath: "")
+        build(items.map { Entry(components: pathComponents($0.path), item: $0) }, depth: 0, folderPath: "")
     }
 
     /// The rows the sidebar shows, depth first, skipping what is inside a
@@ -526,38 +570,71 @@ struct FileSidebarTreeNode: Identifiable, Equatable {
         return walk(build(from: items))
     }
 
-    /// IDs for every folder in the complete (unfiltered) sidebar tree. The
-    /// menu command uses these to make Collapse All deterministic even while
-    /// a search result is narrowing the visible branches.
-    /// The folders sharing `folderPath`'s parent, the folder itself included.
-    static func siblingFolderIDs(of folderPath: String, in items: [FileSidebarItem]) -> Set<String> {
+    /// The folders sharing `folderPath`'s parent, the folder itself included,
+    /// picked from an already collected set of folder IDs.
+    static func siblingFolderIDs(of folderPath: String, among folderIDs: Set<String>) -> Set<String> {
         let parent = folderPath.split(separator: "/").dropLast()
-        return folderIDs(from: items).filter { id in
+        return folderIDs.filter { id in
             id.dropFirst("folder:".count).split(separator: "/").dropLast() == parent
         }
     }
 
+    /// IDs for every folder in the complete (unfiltered) sidebar tree. The
+    /// menu command uses these to make Collapse All deterministic even while
+    /// a search result is narrowing the visible branches. Read straight off
+    /// the paths: building the tree sorts every level, which is the slow part.
     static func folderIDs(from items: [FileSidebarItem]) -> Set<String> {
         var identifiers: Set<String> = []
-        func collect(_ nodes: [FileSidebarTreeNode]) {
-            for node in nodes {
-                if node.item == nil { identifiers.insert(node.id) }
-                collect(node.children)
-            }
+        for item in items {
+            forEachFolder(of: item.path) { identifiers.insert("folder:" + $0) }
         }
-        collect(build(from: items))
         return identifiers
     }
 
+    /// Folder IDs of an already built tree, without rescanning the paths.
+    static func folderIDs(in tree: [FileSidebarTreeNode]) -> Set<String> {
+        var identifiers: Set<String> = []
+        func collect(_ nodes: [FileSidebarTreeNode]) {
+            for node in nodes where node.item == nil {
+                identifiers.insert(node.id)
+                collect(node.children)
+            }
+        }
+        collect(tree)
+        return identifiers
+    }
+
+    /// Calls `body` with each folder above `path`, outermost first, as a
+    /// slice of the path itself (`a`, then `a/b` for `a/b/c.swift`).
+    static func forEachFolder(of path: String, _ body: (Substring) -> Void) {
+        var index = path.startIndex
+        while let slash = path[index...].firstIndex(of: "/") {
+            if slash > path.startIndex, path[path.index(before: slash)] != "/" {
+                body(path[..<slash])
+            }
+            index = path.index(after: slash)
+        }
+    }
+
+    /// A path split once, so deeper levels do not split it again.
+    private struct Entry {
+        let components: [String]
+        let item: FileSidebarItem
+    }
+
     private static func build(
-        _ items: [FileSidebarItem],
+        _ entries: [Entry],
         depth: Int,
         folderPath: String
     ) -> [FileSidebarTreeNode] {
-        let folderGroups = Dictionary(grouping: items.filter {
-            pathComponents($0.path).count > depth + 1
-        }) { item in
-            pathComponents(item.path)[depth]
+        var folderGroups: [String: [Entry]] = [:]
+        var fileEntries: [Entry] = []
+        for entry in entries {
+            if entry.components.count > depth + 1 {
+                folderGroups[entry.components[depth], default: []].append(entry)
+            } else {
+                fileEntries.append(entry)
+            }
         }
 
         let folders = folderGroups.keys
@@ -575,15 +652,14 @@ struct FileSidebarTreeNode: Identifiable, Equatable {
                 )
             }
 
-        let files = items
-            .filter { pathComponents($0.path).count == depth + 1 }
-            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-            .map { item in
+        let files = fileEntries
+            .sorted { $0.item.path.localizedStandardCompare($1.item.path) == .orderedAscending }
+            .map { entry in
                 FileSidebarTreeNode(
-                    id: "file:\(item.path)",
-                    path: item.path,
-                    name: pathComponents(item.path).last ?? item.path,
-                    item: item,
+                    id: "file:\(entry.item.path)",
+                    path: entry.item.path,
+                    name: entry.components.last ?? entry.item.path,
+                    item: entry.item,
                     children: [],
                     fileCount: 1
                 )

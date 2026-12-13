@@ -37,12 +37,34 @@ final class FileSidebarTreeTests: XCTestCase {
             item("Tests/AppTests.swift"),
         ]
 
-        XCTAssertEqual(FileSidebarTreeNode.siblingFolderIDs(of: "Sources/Kit", in: items),
+        XCTAssertEqual(FileSidebarTreeNode.siblingFolderIDs(of: "Sources/Kit", among: FileSidebarTreeNode.folderIDs(from: items)),
                        ["folder:Sources/App", "folder:Sources/Kit"])
-        XCTAssertEqual(FileSidebarTreeNode.siblingFolderIDs(of: "Tests", in: items),
+        XCTAssertEqual(FileSidebarTreeNode.siblingFolderIDs(of: "Tests", among: FileSidebarTreeNode.folderIDs(from: items)),
                        ["folder:Sources", "folder:Tests"])
-        XCTAssertEqual(FileSidebarTreeNode.siblingFolderIDs(of: "Sources/Kit/Models", in: items),
+        XCTAssertEqual(FileSidebarTreeNode.siblingFolderIDs(of: "Sources/Kit/Models", among: FileSidebarTreeNode.folderIDs(from: items)),
                        ["folder:Sources/Kit/Models"])
+    }
+
+    func testViewedCountsMatchTheBulkScopes() {
+        let items = [
+            item("Sources/Kit/Client.swift", viewed: true),
+            item("Sources/Kit/Models/PR.swift"),
+            item("Sources/App/Main.swift"),
+            item("yarn.lock"),
+            item("web/yarn.lock", viewed: true),
+            item("Makefile"),
+        ]
+
+        let counts = SidebarViewedCounts(items: items)
+
+        XCTAssertEqual(counts.unviewed(inFolder: "Sources"), 2)
+        XCTAssertEqual(counts.unviewed(inFolder: "Sources/Kit"), 1)
+        XCTAssertEqual(counts.unviewed(inFolder: "web"), 0)
+        XCTAssertEqual(counts.unviewed(withExtension: "lock"), 1)
+        XCTAssertEqual(counts.unviewed(withExtension: "swift"), 2)
+        for folder in ["Sources", "Sources/Kit", "Sources/App", "web"] {
+            XCTAssertEqual(counts.unviewed(inFolder: folder), BulkViewedScope.folder(folder).paths(in: items.filter { !$0.isViewed }).count, folder)
+        }
     }
 
     func testFilteredItemsProduceOnlyTheirContainingFoldersAndCounts() throws {
@@ -81,7 +103,7 @@ final class FileSidebarTreeTests: XCTestCase {
         ])
     }
 
-    private func item(_ path: String) -> FileSidebarItem {
+    private func item(_ path: String, viewed: Bool = false) -> FileSidebarItem {
         FileSidebarItem(
             path: path,
             oldPath: nil,
@@ -91,7 +113,7 @@ final class FileSidebarTreeTests: XCTestCase {
             isBinary: false,
             tooLarge: false,
             threadCount: 0,
-            isViewed: false
+            isViewed: viewed
         )
     }
 }

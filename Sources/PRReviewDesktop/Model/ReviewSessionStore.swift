@@ -31,7 +31,12 @@ public final class ReviewSessionStore: ObservableObject {
     @Published public var state: PresentationState = .welcome
     /// Steps of the load in flight; reset by every load.
     @Published public private(set) var loadProgress = LoadProgress()
-    @Published public var review: ReviewPresentation?
+    @Published public var review: ReviewPresentation? {
+        didSet { sidebarSummaryCache = nil }
+    }
+    /// Sidebar counts and folders, kept until `review` changes so typing in
+    /// a filter does not recount every file of a big pull request.
+    var sidebarSummaryCache: SidebarSummary?
     @Published public var selection = ReviewSelection()
     @Published public var sidebarSearch = ""
     /// Leaves viewed files out of the sidebar, so it lists what is left to
@@ -321,6 +326,13 @@ public final class ReviewSessionStore: ObservableObject {
             // re-lowercasing every path on every keystroke.
             item.searchable.contains(lowered)
         }
+    }
+
+    var sidebarSummary: SidebarSummary {
+        if let sidebarSummaryCache { return sidebarSummaryCache }
+        let summary = SidebarSummary(items: review?.sidebarItems ?? [])
+        sidebarSummaryCache = summary
+        return summary
     }
 
     /// Whether the text filter or the status filter narrows the sidebar.
