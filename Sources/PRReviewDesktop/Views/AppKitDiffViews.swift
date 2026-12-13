@@ -38,7 +38,12 @@ public struct AppKitDiffSurfaceView: NSViewRepresentable {
     }
 
     public func updateNSView(_ nsView: AppKitDiffSurfaceContainer, context: Context) {
-        nsView.reload(store: store, snapshot: snapshot)
+        nsView.reload(
+            store: store,
+            file: file,
+            rows: store.review?.diffRows(for: file) ?? [],
+            metrics: .forFontSize(fontSize)
+        )
     }
 
     private var snapshot: AppKitDiffRenderSnapshot {
@@ -498,9 +503,10 @@ public final class AppKitDiffSurfaceContainer: NSView {
         surface.updateViewportWidth(scrollView.contentView.bounds.width)
     }
 
-    public func reload(store: ReviewSessionStore, snapshot: AppKitDiffRenderSnapshot) {
-        surface.reload(store: store, snapshot: snapshot)
-        needsLayout = true
+    public func reload(store: ReviewSessionStore, file: DiffFile, rows: [DiffDisplayRow], metrics: AppKitDiffLayoutMetrics) {
+        if surface.reload(store: store, file: file, rows: rows, metrics: metrics) {
+            needsLayout = true
+        }
     }
 
     public func scroll(to rowID: DiffRowID, alignment: CGFloat = 0.5) {
@@ -548,8 +554,20 @@ private final class AppKitDiffSurfaceNSView: NSView {
 
     override var isFlipped: Bool { true }
 
+    /// SwiftUI updates the surface on every store change (a keystroke in the
+    /// sidebar filter, a hover elsewhere); only rebuild the layout and drop
+    /// the rendered text when the diff itself changed. Returns whether it did.
+    @discardableResult
+    func reload(store: ReviewSessionStore, file: DiffFile, rows: [DiffDisplayRow], metrics: AppKitDiffLayoutMetrics) -> Bool {
+        guard baseSnapshot.layout.metrics != metrics || baseSnapshot.rows != rows || baseSnapshot.file != file else {
+            applyStoreState(store)
+            return false
+        }
+        reload(store: store, snapshot: AppKitDiffRenderSnapshot(file: file, rows: rows, metrics: metrics))
+        return true
+    }
+
     func reload(store: ReviewSessionStore, snapshot: AppKitDiffRenderSnapshot) {
-        let selectionChanged = renderedSelection != store.selection.rowID
         let fileChanged = baseSnapshot.file.path != snapshot.file.path
         if fileChanged || baseSnapshot.rows.count != snapshot.rows.count {
             textSelection = nil
@@ -568,6 +586,17 @@ private final class AppKitDiffSurfaceNSView: NSView {
             }
         }
         self.snapshot = snapshot.applyingRowHeightOverrides(rowHeightOverrides)
+        textCache.invalidate()
+        updateFrameSize(viewportWidth: bounds.width)
+        setAccessibilityLabel("Interactive diff for \(snapshot.file.path)")
+        applyStoreState(store)
+    }
+
+    /// Selection, find and comment overlays: what can change without the
+    /// diff changing.
+    private func applyStoreState(_ store: ReviewSessionStore) {
+        self.store = store
+        let selectionChanged = renderedSelection != store.selection.rowID
         self.renderedSelection = store.selection.rowID
         if store.findMatch != renderedFindMatch {
             renderedFindMatch = store.findMatch
@@ -578,10 +607,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
                 )
             }
         }
-        textCache.invalidate()
-        updateFrameSize(viewportWidth: bounds.width)
         updateHostedRows()
-        setAccessibilityLabel("Interactive diff for \(snapshot.file.path)")
         needsDisplay = true
         if selectionChanged, let rowID = store.selection.rowID {
             DispatchQueue.main.async { [weak self] in
