@@ -7,6 +7,14 @@ public struct DiffFindMatch: Equatable {
     public let range: Range<Int>
 }
 
+/// Matches for `query` in the file at `path`, and that file's row order.
+struct FindCache {
+    let query: String
+    let path: String
+    let matches: [DiffFindMatch]
+    let rowIndexes: [DiffRowID: Int]
+}
+
 /// Find in the open file's code, case-insensitive. The current match becomes
 /// the selected line (so the diff scrolls to it) and the diff's selected text.
 public extension ReviewSessionStore {
@@ -45,8 +53,18 @@ public extension ReviewSessionStore {
     }
 
     var findMatches: [DiffFindMatch] {
-        guard !findQuery.isEmpty, let file = selectedFile, let review else { return [] }
-        return review.diffRows(for: file).flatMap { row -> [DiffFindMatch] in
+        findResults?.matches ?? []
+    }
+
+    private var selectedFileRowIndexes: [DiffRowID: Int] {
+        findResults?.rowIndexes ?? [:]
+    }
+
+    private var findResults: FindCache? {
+        guard !findQuery.isEmpty, let file = selectedFile, let review else { return nil }
+        if let findCache, findCache.query == findQuery, findCache.path == file.path { return findCache }
+        let rows = review.diffRows(for: file)
+        let matches = rows.flatMap { row -> [DiffFindMatch] in
             guard case .line(let hunk, let index) = row.row,
                   let content = file.line(at: hunk, index)?.content else { return [] }
             let code = content as NSString
@@ -60,11 +78,14 @@ public extension ReviewSessionStore {
             }
             return matches
         }
-    }
-
-    private var selectedFileRowIndexes: [DiffRowID: Int] {
-        guard let file = selectedFile, let review else { return [:] }
-        return Dictionary(review.diffRows(for: file).enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let results = FindCache(
+            query: findQuery,
+            path: file.path,
+            matches: matches,
+            rowIndexes: Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        )
+        findCache = results
+        return results
     }
 
     private func stepFind(_ delta: Int) {

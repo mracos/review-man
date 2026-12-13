@@ -32,11 +32,17 @@ public final class ReviewSessionStore: ObservableObject {
     /// Steps of the load in flight; reset by every load.
     @Published public private(set) var loadProgress = LoadProgress()
     @Published public var review: ReviewPresentation? {
-        didSet { sidebarSummaryCache = nil }
+        didSet {
+            sidebarSummaryCache = nil
+            findCache = nil
+        }
     }
     /// Sidebar counts and folders, kept until `review` changes so typing in
     /// a filter does not recount every file of a big pull request.
     var sidebarSummaryCache: SidebarSummary?
+    /// Find matches for one query in one file, with the file's row order;
+    /// the bar re-renders on every keystroke and every move between matches.
+    var findCache: FindCache?
     @Published public var selection = ReviewSelection()
     @Published public var sidebarSearch = ""
     /// Leaves viewed files out of the sidebar, so it lists what is left to
