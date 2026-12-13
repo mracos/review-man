@@ -204,11 +204,14 @@ private struct StackedDiffsTable: NSViewRepresentable {
                 let file = config.files[index]
                 guard Self.hasDiff(file) else { return Self.noticeHeight }
                 if let height = heights[file.path] { return height }
-                // The table asks for every row's height up front; summing row
-                // heights is exact for unified and close for side by side,
-                // which pairs lines, and a file on screen reports its own.
+                // The table asks for every row's height up front, so this sums
+                // row heights instead of laying each file out; a comment that
+                // grows once on screen reports its new height.
                 let metrics = AppKitDiffLayoutMetrics.forFontSize(config.fontSize)
-                let height = (config.store.review?.diffRows(for: file) ?? []).reduce(1) { $0 + metrics.height(for: $1.row) }
+                let rows = config.store.review?.diffRows(for: file) ?? []
+                let height = config.sideBySide
+                    ? SideBySideSurfaceRows.contentHeight(file: file, displayRows: rows, metrics: metrics) + 1
+                    : rows.reduce(1) { $0 + metrics.height(for: $1.row) }
                 heights[file.path] = height
                 return height
             }

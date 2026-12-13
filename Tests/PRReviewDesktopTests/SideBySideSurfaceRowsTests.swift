@@ -30,4 +30,13 @@ final class SideBySideSurfaceRowsTests: XCTestCase {
         XCTAssertEqual(sbs.pairs[id(0)]?.old, 0)
         XCTAssertEqual(sbs.pairs[id(0)]?.new, 0)
     }
+
+    func testContentHeightMatchesTheLaidOutRows() {
+        let displayRows = ReviewPresentation(endpoint: nil, pr: nil, files: [file], threads: [], drafts: [], viewed: []).diffRows(for: file)
+        let metrics = AppKitDiffLayoutMetrics.forFontSize(12)
+
+        let laidOut = AppKitDiffRenderSnapshot(file: file, rows: displayRows, metrics: metrics, sideBySide: true).layout.contentHeight
+
+        XCTAssertEqual(SideBySideSurfaceRows.contentHeight(file: file, displayRows: displayRows, metrics: metrics), laidOut)
+    }
 }

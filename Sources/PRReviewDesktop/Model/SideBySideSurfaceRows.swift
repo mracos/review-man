@@ -50,4 +50,29 @@ struct SideBySideSurfaceRows {
         self.pairs = pairs
         self.aliases = aliases
     }
+
+    /// The side-by-side height without building the rows: each run of
+    /// removals and additions takes as many rows as its longer side.
+    static func contentHeight(file: DiffFile, displayRows: [DiffDisplayRow], metrics: AppKitDiffLayoutMetrics) -> CGFloat {
+        var height: CGFloat = 0
+        for row in displayRows {
+            if case .line = row.row { continue }
+            height += metrics.height(for: row.row)
+        }
+        for hunk in file.hunks {
+            var removed = 0, added = 0
+            for line in hunk.lines {
+                switch line.kind {
+                case .removed: removed += 1
+                case .added: added += 1
+                case .context:
+                    height += CGFloat(max(removed, added) + 1) * metrics.lineHeight
+                    removed = 0
+                    added = 0
+                }
+            }
+            height += CGFloat(max(removed, added)) * metrics.lineHeight
+        }
+        return height
+    }
 }

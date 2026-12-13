@@ -595,6 +595,11 @@ public final class AppKitDiffSurfaceContainer: NSView {
         addSubview(scrollView)
         scrollView.documentView = surface
         scrollView.hasVerticalScroller = !embedded
+        if embedded {
+            // A legacy horizontal scroller would take its height out of the
+            // diff and clip the last line; an overlay one floats above it.
+            scrollView.scrollerStyle = .overlay
+        }
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
@@ -671,6 +676,11 @@ private final class AppKitDiffSurfaceNSView: NSView {
     private var trackingArea: NSTrackingArea?
     private var boundsObservers: [NSObjectProtocol] = []
     var takesFocusOnAppear = true
+    /// What the last draw covered. Embedded in the List, the surface moves
+    /// with the outer scroll and its layer is not redrawn on its own, so it
+    /// draws a window's height around what is visible and redraws once the
+    /// scroll leaves that.
+    private var drawnRect: NSRect = .zero
     private var isUpdatingHostedRows = false
 
     init(store: ReviewSessionStore, snapshot: AppKitDiffRenderSnapshot) {
@@ -1112,10 +1122,17 @@ private final class AppKitDiffSurfaceNSView: NSView {
                     object: clipView,
                     queue: .main
                 ) { [weak self] _ in
-                    self?.updateHostedRows()
+                    self?.outerScrollMoved()
                 })
             }
             ancestor = view.superview
+        }
+    }
+
+    private func outerScrollMoved() {
+        updateHostedRows()
+        if !takesFocusOnAppear, !visibleRect.isEmpty, !drawnRect.contains(visibleRect) {
+            needsDisplay = true
         }
     }
 
@@ -1340,7 +1357,9 @@ private final class AppKitDiffSurfaceNSView: NSView {
         NSColor.textBackgroundColor.setFill()
         dirtyRect.fill()
 
-        let visible = visibleRect.insetBy(dx: 0, dy: -snapshot.layout.metrics.lineHeight)
+        let overscan = takesFocusOnAppear ? snapshot.layout.metrics.lineHeight : (window?.frame.height ?? 1000)
+        let visible = visibleRect.insetBy(dx: 0, dy: -overscan)
+        drawnRect = visible
         let range = snapshot.layout.visibleRange(in: visible, overscan: 0)
         let fonts = AppKitDiffFonts(size: snapshot.layout.metrics.fontSize)
         for index in range {
