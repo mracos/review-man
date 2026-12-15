@@ -42,7 +42,7 @@ public struct DiffLineView: View {
         // `digits * 2 + 3` value was treated as points while the string is
         // that many *characters*, so the monospace gutter wrapped vertically
         // and inflated every row to ~45px.
-        let characterWidth = NSFont.monospacedSystemFont(ofSize: diffFontSize, weight: .regular).maximumAdvancement.width
+        let characterWidth = MonospacedFont.font(ofSize: diffFontSize, weight: .regular).maximumAdvancement.width
         let gutterWidth = (CGFloat(gutter.count) * characterWidth).rounded(.up) + 2
 
         // Rendered line from the per-window cache: tokenization + attributed

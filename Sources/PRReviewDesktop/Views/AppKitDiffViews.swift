@@ -240,8 +240,8 @@ private struct AppKitDiffFonts {
     let header: NSFont
 
     init(size: CGFloat) {
-        code = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
-        header = NSFont.monospacedSystemFont(ofSize: size, weight: .medium)
+        code = MonospacedFont.font(ofSize: size, weight: .regular)
+        header = MonospacedFont.font(ofSize: size, weight: .medium)
     }
 }
 

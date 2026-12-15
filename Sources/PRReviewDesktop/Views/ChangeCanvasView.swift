@@ -1617,7 +1617,7 @@ enum TreeMetrics {
         commentCount: Int = 0
     ) -> CGSize {
         let nameWidth = textWidth(name, font: .systemFont(ofSize: 12, weight: .semibold))
-        let countWidth = textWidth("\(descendantFileCount)", font: .monospacedSystemFont(ofSize: 10, weight: .bold)) + 12
+        let countWidth = textWidth("\(descendantFileCount)", font: MonospacedFont.font(ofSize: 10, weight: .bold)) + 12
         let commentBadge = commentCount > 0 ? "● \(commentCount)" : ""
         let commentBadgeWidth = textWidth(
             commentBadge,
@@ -1633,9 +1633,9 @@ enum TreeMetrics {
 
     static func fileSize(for file: DiffFile?, commentCount: Int = 0) -> CGSize {
         let fileName = file?.path.split(separator: "/").last.map(String.init) ?? ""
-        let nameWidth = textWidth(fileName, font: .monospacedSystemFont(ofSize: 12, weight: .semibold))
+        let nameWidth = textWidth(fileName, font: MonospacedFont.font(ofSize: 12, weight: .semibold))
         let counts = file.map { "+\($0.additions) −\($0.deletions)" } ?? ""
-        let countWidth = textWidth(counts, font: .monospacedSystemFont(ofSize: 10, weight: .regular))
+        let countWidth = textWidth(counts, font: MonospacedFont.font(ofSize: 10, weight: .regular))
         let commentBadge = commentCount > 0 ? "● \(commentCount)" : ""
         let commentBadgeWidth = commentCount > 0
             ? textWidth(commentBadge, font: .systemFont(ofSize: 10, weight: .regular)) + 8
