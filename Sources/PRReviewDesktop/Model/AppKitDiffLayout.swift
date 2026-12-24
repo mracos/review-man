@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import PRReviewKit
 
 /// Geometry constants for the custom AppKit diff renderer.
@@ -15,10 +15,12 @@ public struct AppKitDiffLayoutMetrics: Equatable {
     public let minimumContentWidth: CGFloat
     /// Point size of the monospaced code font every other metric is sized for.
     public let fontSize: CGFloat
+    /// Long lines wrap to the pane's width instead of scrolling sideways.
+    public let wrapsLines: Bool
 
     /// Metrics for a code font size, scaling every row height and the
     /// character width; 12 pt gives exactly the defaults.
-    public static func forFontSize(_ size: CGFloat) -> AppKitDiffLayoutMetrics {
+    public static func forFontSize(_ size: CGFloat, wrapsLines: Bool = false) -> AppKitDiffLayoutMetrics {
         let scale = size / 12
         return AppKitDiffLayoutMetrics(
             lineHeight: (18 * scale).rounded(),
@@ -26,7 +28,8 @@ public struct AppKitDiffLayoutMetrics: Equatable {
             commentHeight: (38 * scale).rounded(),
             statusHeight: (24 * scale).rounded(),
             characterWidth: 7.2 * scale,
-            fontSize: size
+            fontSize: size,
+            wrapsLines: wrapsLines
         )
     }
 
@@ -37,7 +40,8 @@ public struct AppKitDiffLayoutMetrics: Equatable {
         statusHeight: CGFloat = 24,
         characterWidth: CGFloat = 7.2,
         minimumContentWidth: CGFloat = 900,
-        fontSize: CGFloat = 12
+        fontSize: CGFloat = 12,
+        wrapsLines: Bool = false
     ) {
         self.lineHeight = lineHeight
         self.hunkHeight = hunkHeight
@@ -46,6 +50,30 @@ public struct AppKitDiffLayoutMetrics: Equatable {
         self.characterWidth = characterWidth
         self.minimumContentWidth = minimumContentWidth
         self.fontSize = fontSize
+        self.wrapsLines = wrapsLines
+    }
+
+    func unifiedGutterWidth(digits: Int) -> CGFloat {
+        CGFloat(digits * 2 + 3) * characterWidth + 14
+    }
+
+    func sideBySideGutterWidth(digits: Int) -> CGFloat {
+        CGFloat(digits + 2) * characterWidth + 10
+    }
+
+    /// The columns a wrapped line gets in a pane this wide: what is left of a
+    /// unified row, or of one side by side half, after its gutter and the
+    /// 8 pt margins around the code, in the font's real character width.
+    func wrap(digits: Int, sideBySide: Bool, viewportWidth: CGFloat) -> DiffLineWrap? {
+        guard wrapsLines, viewportWidth > 0 else { return nil }
+        let advance = NSAttributedString(
+            string: "0",
+            attributes: [.font: MonospacedFont.font(ofSize: fontSize, weight: .regular)]
+        ).size().width
+        let available = sideBySide
+            ? (viewportWidth / 2).rounded(.down) - sideBySideGutterWidth(digits: digits) - 16
+            : viewportWidth - unifiedGutterWidth(digits: digits) - 16
+        return DiffLineWrap(columns: max(16, Int(available / max(1, advance))))
     }
 
     public func height(for row: Row) -> CGFloat {
@@ -61,7 +89,7 @@ public struct AppKitDiffLayoutMetrics: Equatable {
         let maximumCharacters = file.hunks.reduce(0) { current, hunk in
             max(current, hunk.lines.reduce(0) { max($0, $1.content.count) })
         }
-        let gutterWidth = CGFloat(file.gutterDigits * 2 + 3) * characterWidth + 14
+        let gutterWidth = unifiedGutterWidth(digits: file.gutterDigits)
         let codeWidth = CGFloat(maximumCharacters) * characterWidth + 24
         let attachedRowWidth: CGFloat = rows.contains { displayRow in
             switch displayRow.row {
@@ -97,6 +125,7 @@ public struct AppKitDiffLayout {
         file: DiffFile,
         rows: [DiffDisplayRow],
         metrics: AppKitDiffLayoutMetrics = .default,
+        lineHeights: [DiffRowID: CGFloat] = [:],
         rowHeightOverrides: [DiffRowID: CGFloat] = [:]
     ) {
         self.metrics = metrics
@@ -108,7 +137,7 @@ public struct AppKitDiffLayout {
         indexByID.reserveCapacity(rows.count)
         var originY: CGFloat = 0
         for (index, row) in rows.enumerated() {
-            let height = max(1, rowHeightOverrides[row.id] ?? metrics.height(for: row.row))
+            let height = max(1, rowHeightOverrides[row.id] ?? lineHeights[row.id] ?? metrics.height(for: row.row))
             positioned.append(PositionedRow(row: row, originY: originY, height: height))
             indexByID[row.id] = index
             originY += height
@@ -210,18 +239,27 @@ public struct AppKitDiffRenderSnapshot {
     public let sourceRows: [DiffDisplayRow]
     public let layout: AppKitDiffLayout
     let sideBySide: SideBySideSurfaceRows?
+    /// Set when lines wrap; the pane width it was worked out for decides it.
+    let wrap: DiffLineWrap?
+    /// Wrapped code rows' heights: one line height per visual line.
+    private let lineHeights: [DiffRowID: CGFloat]
 
     public init(
         file: DiffFile,
         rows: [DiffDisplayRow],
         metrics: AppKitDiffLayoutMetrics = .default,
         rowHeightOverrides: [DiffRowID: CGFloat] = [:],
-        sideBySide: Bool = false
+        sideBySide: Bool = false,
+        viewportWidth: CGFloat = 0
     ) {
+        let pairs = sideBySide ? SideBySideSurfaceRows(file: file, displayRows: rows) : nil
+        let wrap = metrics.wrap(digits: file.gutterDigits, sideBySide: sideBySide, viewportWidth: viewportWidth)
         self.init(
             file: file,
             sourceRows: rows,
-            sideBySide: sideBySide ? SideBySideSurfaceRows(file: file, displayRows: rows) : nil,
+            sideBySide: pairs,
+            wrap: wrap,
+            lineHeights: wrap.map { Self.lineHeights(file: file, rows: pairs?.rows ?? rows, pairs: pairs, wrap: $0, metrics: metrics) } ?? [:],
             metrics: metrics,
             rowHeightOverrides: rowHeightOverrides
         )
@@ -231,19 +269,52 @@ public struct AppKitDiffRenderSnapshot {
         file: DiffFile,
         sourceRows: [DiffDisplayRow],
         sideBySide: SideBySideSurfaceRows?,
+        wrap: DiffLineWrap?,
+        lineHeights: [DiffRowID: CGFloat],
         metrics: AppKitDiffLayoutMetrics,
         rowHeightOverrides: [DiffRowID: CGFloat]
     ) {
         self.file = file
         self.sourceRows = sourceRows
         self.sideBySide = sideBySide
+        self.wrap = wrap
+        self.lineHeights = lineHeights
         rows = sideBySide?.rows ?? sourceRows
         layout = AppKitDiffLayout(
             file: file,
             rows: rows,
             metrics: metrics,
+            lineHeights: lineHeights,
             rowHeightOverrides: rowHeightOverrides
         )
+    }
+
+    /// Only lines that wrap get an entry; a side by side row is as tall as
+    /// the longer of its two lines.
+    private static func lineHeights(
+        file: DiffFile,
+        rows: [DiffDisplayRow],
+        pairs: SideBySideSurfaceRows?,
+        wrap: DiffLineWrap,
+        metrics: AppKitDiffLayoutMetrics
+    ) -> [DiffRowID: CGFloat] {
+        func visualLines(_ hunk: Int, _ index: Int?) -> Int {
+            guard let index, let line = file.line(at: hunk, index) else { return 1 }
+            return wrap.starts(in: line.content).count
+        }
+        var heights: [DiffRowID: CGFloat] = [:]
+        for row in rows {
+            guard case .line(let hunk, let index) = row.row else { continue }
+            let count = pairs?.pairs[row.id].map { max(visualLines($0.hunk, $0.old), visualLines($0.hunk, $0.new)) }
+                ?? visualLines(hunk, index)
+            if count > 1 { heights[row.id] = CGFloat(count) * metrics.lineHeight }
+        }
+        return heights
+    }
+
+    /// The height of a row before any comment editor under it.
+    func baseHeight(of id: DiffRowID, row: Row) -> CGFloat {
+        lineHeights[id] ?? layout.metrics.height(for: row)
     }
 
     public var isSideBySide: Bool { sideBySide != nil }
@@ -263,6 +334,8 @@ public struct AppKitDiffRenderSnapshot {
             file: file,
             sourceRows: sourceRows,
             sideBySide: sideBySide,
+            wrap: wrap,
+            lineHeights: lineHeights,
             metrics: layout.metrics,
             rowHeightOverrides: overrides
         )

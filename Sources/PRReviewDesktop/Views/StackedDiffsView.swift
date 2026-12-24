@@ -20,6 +20,7 @@ struct StackedDiffsView: View {
     let presentation: DiffPresentation
     @Binding var showCanvas: Bool
     @AppStorage(DiffTextSize.key) private var diffFontSize = Double(DiffTextSize.defaultSize)
+    @AppStorage(DiffLineWrapping.key) private var wrapsLines = false
 
     var body: some View {
         // An NSTableView builds only the rows on screen and reuses them; a
@@ -30,6 +31,7 @@ struct StackedDiffsView: View {
             files: files,
             sideBySide: presentation == .sideBySide,
             fontSize: CGFloat(diffFontSize),
+            wrapsLines: wrapsLines,
             collapsed: Set(files.filter(store.isCollapsedInList).map(\.path)),
             header: header(for:)
         )
@@ -121,6 +123,7 @@ private struct StackedDiffsTable: NSViewRepresentable {
     let files: [DiffFile]
     let sideBySide: Bool
     let fontSize: CGFloat
+    let wrapsLines: Bool
     let collapsed: Set<String>
     let header: (DiffFile) -> StackedFileHeader
 
@@ -172,6 +175,7 @@ private struct StackedDiffsTable: NSViewRepresentable {
                 next.collapsed.contains(next.files[index].path) ? [.header(index)] : [.header(index), .body(index)]
             }
             let layoutChanged = previous == nil || previous!.sideBySide != next.sideBySide || previous!.fontSize != next.fontSize
+                || previous!.wrapsLines != next.wrapsLines
                 || previous!.files.map(\.path) != next.files.map(\.path)
             if layoutChanged { heights.removeAll() }
             guard let table else { return }
@@ -207,9 +211,16 @@ private struct StackedDiffsTable: NSViewRepresentable {
                 // The table asks for every row's height up front, so this sums
                 // row heights instead of laying each file out; a comment that
                 // grows once on screen reports its new height.
-                let metrics = AppKitDiffLayoutMetrics.forFontSize(config.fontSize)
+                let metrics = AppKitDiffLayoutMetrics.forFontSize(config.fontSize, wrapsLines: config.wrapsLines)
                 let rows = config.store.review?.diffRows(for: file) ?? []
-                let height = config.sideBySide
+                // Wrapped heights depend on the table's width, so those files
+                // are laid out; the rest only sum their rows.
+                let height = config.wrapsLines
+                    ? AppKitDiffRenderSnapshot(
+                        file: file, rows: rows, metrics: metrics, sideBySide: config.sideBySide,
+                        viewportWidth: tableView.bounds.width
+                    ).layout.contentHeight + 1
+                    : config.sideBySide
                     ? SideBySideSurfaceRows.contentHeight(file: file, displayRows: rows, metrics: metrics) + 1
                     : rows.reduce(1) { $0 + metrics.height(for: $1.row) }
                 heights[file.path] = height
@@ -246,7 +257,7 @@ private struct StackedDiffsTable: NSViewRepresentable {
                 snapshot: AppKitDiffRenderSnapshot(
                     file: file,
                     rows: config.store.review?.diffRows(for: file) ?? [],
-                    metrics: .forFontSize(config.fontSize),
+                    metrics: .forFontSize(config.fontSize, wrapsLines: config.wrapsLines),
                     sideBySide: config.sideBySide
                 ),
                 embedded: true
@@ -269,7 +280,7 @@ private struct StackedDiffsTable: NSViewRepresentable {
                         store: config.store,
                         file: file,
                         rows: config.store.review?.diffRows(for: file) ?? [],
-                        metrics: .forFontSize(config.fontSize),
+                        metrics: .forFontSize(config.fontSize, wrapsLines: config.wrapsLines),
                         sideBySide: config.sideBySide
                     )
                     surface.onHeightChange = { [weak self] height in self?.heightChanged(path: file.path, to: height + 1) }

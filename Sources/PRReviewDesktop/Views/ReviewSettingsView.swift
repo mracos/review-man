@@ -41,6 +41,7 @@ struct GeneralSettingsView: View {
     @AppStorage(OpeningPane.key) private var pane = OpeningPane.lastOverview
     @AppStorage(OpeningPreferences.diffLayoutKey) private var diffLayout = DiffPresentation.unified
     @AppStorage(OpeningSidebar.key) private var sidebar = OpeningSidebar.unchanged
+    @AppStorage(DiffLineWrapping.key) private var wrapsLines = false
 
     var body: some View {
         Form {
@@ -60,6 +61,8 @@ struct GeneralSettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Toggle("Wrap long lines in diffs", isOn: $wrapsLines)
+                .accessibilityIdentifier("settings-wrap-lines")
         }
         .padding(20)
         .frame(width: 420)

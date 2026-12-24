@@ -213,6 +213,17 @@ final class ScreenshotRenderTests: XCTestCase {
         }
     }
 
+    func testWrappedLines() throws {
+        let store = try loadedStore()
+        let file = try XCTUnwrap(store.review?.files.first { $0.path.hasSuffix("SearchQuery.swift") })
+        try render("wrap-unified", size: CGSize(width: 460, height: 300)) {
+            AppKitDiffSurfaceView(store: store, file: file, wrapsLines: true)
+        }
+        try render("wrap-side-by-side", size: CGSize(width: 760, height: 300)) {
+            AppKitDiffSurfaceView(store: store, file: file, sideBySide: true, wrapsLines: true)
+        }
+    }
+
     func testToolbarChecksAndNewChanges() throws {
         let watch = PullRequestWatch()
         let endpoint = PREndpoint(owner: "acme", repo: "review-app", number: 42)

@@ -23,6 +23,7 @@ public struct DiffView: View {
     public let file: DiffFile
     @Binding public var presentation: DiffPresentation
     @AppStorage(DiffTextSize.key) private var diffFontSize = Double(DiffTextSize.defaultSize)
+    @AppStorage(DiffLineWrapping.key) private var wrapsLines = false
 
     public init(store: ReviewSessionStore, file: DiffFile, presentation: Binding<DiffPresentation>) {
         self.store = store
@@ -60,7 +61,7 @@ public struct DiffView: View {
         } else {
             AppKitDiffSurfaceView(
                 store: store, file: file, fontSize: CGFloat(diffFontSize),
-                sideBySide: presentation == .sideBySide
+                sideBySide: presentation == .sideBySide, wrapsLines: wrapsLines
             )
             .accessibilityIdentifier("diff-pane-appkit-surface")
             .onAppear { diffDidAppear() }

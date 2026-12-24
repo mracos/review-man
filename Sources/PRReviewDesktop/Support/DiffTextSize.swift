@@ -3,6 +3,11 @@ import SwiftUI
 /// The diff's code font size, app-wide and remembered across launches.
 /// Cmd-+ / Cmd-- change it while a file is open (they zoom the canvas
 /// otherwise); Cmd-0 goes back to `defaultSize`.
+/// Long diff lines wrap to the pane instead of scrolling sideways.
+public enum DiffLineWrapping {
+    public static let key = "PRReview.wrapDiffLines"
+}
+
 public enum DiffTextSize {
     public static let key = "PRReview.diffFontSize"
     public static let defaultSize: CGFloat = 12

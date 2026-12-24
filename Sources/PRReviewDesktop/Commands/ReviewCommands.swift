@@ -8,6 +8,7 @@ public struct ReviewCommands: Commands {
 
     @FocusedObject private var focusedStore: ReviewSessionStore?
     @ObservedObject private var shortcutPreferences = ReviewShortcutPreferences.shared
+    @AppStorage(DiffLineWrapping.key) private var wrapsLines = false
 
     public init() {}
 
@@ -162,6 +163,9 @@ public struct ReviewCommands: Commands {
             }
             .keyboardShortcut(shortcutPreferences.shortcut(for: .toggleDiffLayout).keyboardShortcut)
             .disabled(!availability.canToggleViewed)
+
+            Toggle("Wrap Lines", isOn: $wrapsLines)
+                .keyboardShortcut("z", modifiers: .option)
         }
 
         CommandMenu("Canvas") {

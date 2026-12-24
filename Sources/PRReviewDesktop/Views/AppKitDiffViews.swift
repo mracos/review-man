@@ -14,13 +14,18 @@ public struct AppKitDiffSurfaceView: NSViewRepresentable {
     public let embedded: Bool
     /// Old and new next to each other, one pair of lines per row.
     public let sideBySide: Bool
+    public let wrapsLines: Bool
 
-    public init(store: ReviewSessionStore, file: DiffFile, fontSize: CGFloat = 12, embedded: Bool = false, sideBySide: Bool = false) {
+    public init(
+        store: ReviewSessionStore, file: DiffFile, fontSize: CGFloat = 12,
+        embedded: Bool = false, sideBySide: Bool = false, wrapsLines: Bool = false
+    ) {
         self.store = store
         self.file = file
         self.fontSize = fontSize
         self.embedded = embedded
         self.sideBySide = sideBySide
+        self.wrapsLines = wrapsLines
     }
 
     public func makeNSView(context: Context) -> AppKitDiffSurfaceContainer {
@@ -32,7 +37,7 @@ public struct AppKitDiffSurfaceView: NSViewRepresentable {
             store: store,
             file: file,
             rows: store.review?.diffRows(for: file) ?? [],
-            metrics: .forFontSize(fontSize),
+            metrics: .forFontSize(fontSize, wrapsLines: wrapsLines),
             sideBySide: sideBySide
         )
     }
@@ -41,7 +46,7 @@ public struct AppKitDiffSurfaceView: NSViewRepresentable {
         AppKitDiffRenderSnapshot(
             file: file,
             rows: store.review?.diffRows(for: file) ?? [],
-            metrics: .forFontSize(fontSize),
+            metrics: .forFontSize(fontSize, wrapsLines: wrapsLines),
             sideBySide: sideBySide
         )
     }
@@ -247,6 +252,8 @@ private enum AppKitDiffRowRenderer {
         palette: AppKitDiffPalette,
         fonts: AppKitDiffFonts,
         characterWidth: CGFloat,
+        wrap: DiffLineWrap?,
+        lineHeight: CGFloat,
         appearanceKey: String,
         selected: Bool = false,
         hovered: Bool = false,
@@ -256,7 +263,8 @@ private enum AppKitDiffRowRenderer {
         if let sideBySide {
             drawSideBySide(
                 sideBySide, file: file, rect: rect, cache: cache, syntax: syntax, palette: palette,
-                fonts: fonts, characterWidth: characterWidth, appearanceKey: appearanceKey, hovered: hovered
+                fonts: fonts, characterWidth: characterWidth, wrap: wrap, lineHeight: lineHeight,
+                appearanceKey: appearanceKey, hovered: hovered
             )
             return
         }
@@ -319,21 +327,10 @@ private enum AppKitDiffRowRenderer {
                 font: fonts.code,
                 appearanceKey: appearanceKey
             )
-            let textX = rect.minX + gutterWidth + 8
-            if let textSelection, !textSelection.isEmpty {
-                let from = textX + Self.width(of: line.content, upTo: textSelection.lowerBound, font: fonts.code)
-                let to = textX + Self.width(of: line.content, upTo: textSelection.upperBound, font: fonts.code)
-                NSColor.selectedTextBackgroundColor.setFill()
-                NSRect(x: from, y: rect.minY, width: to - from, height: rect.height).fill()
-            }
-            text.draw(
-                with: NSRect(
-                    x: textX,
-                    y: rect.minY + 2,
-                    width: max(0, rect.width - gutterWidth - 16),
-                    height: rect.height - 4
-                ),
-                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            drawCode(
+                text, content: line.content, wrap: wrap,
+                in: NSRect(x: rect.minX + gutterWidth + 8, y: rect.minY, width: max(0, rect.width - gutterWidth - 16), height: rect.height),
+                lineHeight: lineHeight, highlight: textSelection, font: fonts.code
             )
         case .thread(let threadID):
             drawMarkerRow("Comment thread · \(threadID)", in: rect, color: palette.hunkHeaderForeground, font: fonts.header)
@@ -370,6 +367,8 @@ private enum AppKitDiffRowRenderer {
         palette: AppKitDiffPalette,
         fonts: AppKitDiffFonts,
         characterWidth: CGFloat,
+        wrap: DiffLineWrap?,
+        lineHeight: CGFloat,
         appearanceKey: String,
         hovered: Bool
     ) {
@@ -410,18 +409,13 @@ private enum AppKitDiffRowRenderer {
                 alignment: .right
             )
             let textX = cell.minX + gutterWidth + 8
-            if let find = isOld ? cells.oldFind : cells.newFind, !find.isEmpty {
-                let from = textX + width(of: line.content, upTo: find.lowerBound, font: fonts.code)
-                let to = textX + width(of: line.content, upTo: find.upperBound, font: fonts.code)
-                NSColor.selectedTextBackgroundColor.setFill()
-                NSRect(x: from, y: cell.minY, width: to - from, height: cell.height).fill()
-            }
             let spans = syntax?.spans(hunk: cells.pair.hunk, line: index) ?? []
-            cache.value(for: id, line: line, spans: spans, palette: palette, font: fonts.code, appearanceKey: appearanceKey)
-                .draw(
-                    with: NSRect(x: textX, y: cell.minY + 2, width: max(0, cell.maxX - textX - 8), height: cell.height - 4),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading]
-                )
+            drawCode(
+                cache.value(for: id, line: line, spans: spans, palette: palette, font: fonts.code, appearanceKey: appearanceKey),
+                content: line.content, wrap: wrap,
+                in: NSRect(x: textX, y: cell.minY, width: max(0, cell.maxX - textX - 8), height: cell.height),
+                lineHeight: lineHeight, highlight: isOld ? cells.oldFind : cells.newFind, font: fonts.code
+            )
             NSGraphicsContext.restoreGraphicsState()
         }
         NSColor.separatorColor.setFill()
@@ -430,6 +424,41 @@ private enum AppKitDiffRowRenderer {
 
     static func gutterWidth(file: DiffFile, characterWidth: CGFloat) -> CGFloat {
         CGFloat(file.gutterDigits * 2 + 3) * characterWidth + 14
+    }
+
+    /// A line's code, one visual line per wrap start (just one unwrapped),
+    /// with the selected or found range highlighted behind each part of it.
+    private static func drawCode(
+        _ text: NSAttributedString,
+        content: String,
+        wrap: DiffLineWrap?,
+        in rect: NSRect,
+        lineHeight: CGFloat,
+        highlight: Range<Int>?,
+        font: NSFont
+    ) {
+        let starts = wrap?.starts(in: content) ?? [0]
+        let length = text.length
+        for (index, start) in starts.enumerated() {
+            let end = index + 1 < starts.count ? starts[index + 1] : length
+            let piece = starts.count == 1 ? content : (content as NSString).substring(with: NSRange(location: start, length: end - start))
+            let y = rect.minY + CGFloat(index) * lineHeight
+            if let highlight, !highlight.isEmpty {
+                let lower = max(highlight.lowerBound, start)
+                let upper = min(highlight.upperBound, end)
+                if lower < upper {
+                    let from = rect.minX + width(of: piece, upTo: lower - start, font: font)
+                    let to = rect.minX + width(of: piece, upTo: upper - start, font: font)
+                    NSColor.selectedTextBackgroundColor.setFill()
+                    NSRect(x: from, y: y, width: to - from, height: starts.count == 1 ? rect.height : lineHeight).fill()
+                }
+            }
+            let part = starts.count == 1 ? text : text.attributedSubstring(from: NSRange(location: start, length: end - start))
+            part.draw(
+                with: NSRect(x: rect.minX, y: y + 2, width: rect.width, height: lineHeight - 4),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+        }
     }
 
     /// Drawn width of the code's first `offset` UTF-16 units, measured rather
@@ -657,6 +686,8 @@ private final class AppKitDiffSurfaceNSView: NSView {
     private var snapshot: AppKitDiffRenderSnapshot
     private let textCache = AppKitDiffTextCache()
     private var syntax: FileSyntax?
+    /// The pane's width; wrapped lines take their column count from it.
+    private var viewportWidth: CGFloat = 0
     private var renderedSelection: DiffRowID?
     private var contextMenuPosition: (hunk: Int, lineIndex: Int)?
     private var rowHeightOverrides: [DiffRowID: CGFloat] = [:]
@@ -708,7 +739,9 @@ private final class AppKitDiffSurfaceNSView: NSView {
             applyStoreState(store)
             return false
         }
-        reload(store: store, snapshot: AppKitDiffRenderSnapshot(file: file, rows: rows, metrics: metrics, sideBySide: sideBySide))
+        reload(store: store, snapshot: AppKitDiffRenderSnapshot(
+            file: file, rows: rows, metrics: metrics, sideBySide: sideBySide, viewportWidth: viewportWidth
+        ))
         return true
     }
 
@@ -733,7 +766,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
         self.snapshot = snapshot.applyingRowHeightOverrides(rowHeightOverrides)
         textCache.invalidate()
         requestSyntax(store: store)
-        updateFrameSize(viewportWidth: bounds.width)
+        updateFrameSize(viewportWidth: viewportWidth > 0 ? viewportWidth : bounds.width)
         setAccessibilityLabel("Interactive diff for \(snapshot.file.path)")
         applyStoreState(store)
     }
@@ -776,6 +809,17 @@ private final class AppKitDiffSurfaceNSView: NSView {
     }
 
     func updateViewportWidth(_ width: CGFloat) {
+        viewportWidth = width
+        let wrap = baseSnapshot.layout.metrics.wrap(
+            digits: baseSnapshot.file.gutterDigits, sideBySide: baseSnapshot.isSideBySide, viewportWidth: width
+        )
+        if wrap != baseSnapshot.wrap, let store {
+            reload(store: store, snapshot: AppKitDiffRenderSnapshot(
+                file: baseSnapshot.file, rows: baseSnapshot.sourceRows, metrics: baseSnapshot.layout.metrics,
+                sideBySide: baseSnapshot.isSideBySide, viewportWidth: width
+            ))
+            return
+        }
         updateFrameSize(viewportWidth: width)
         updateHostedRows()
     }
@@ -892,8 +936,10 @@ private final class AppKitDiffSurfaceNSView: NSView {
     private func textPosition(at point: NSPoint) -> DiffTextSelection.Position? {
         guard !snapshot.rows.isEmpty, !snapshot.isSideBySide else { return nil }
         let index: Int
+        var rowY: CGFloat = 0
         if let positioned = snapshot.layout.row(atY: point.y), let found = snapshot.layout.rowIndex(for: positioned.id) {
             index = found
+            rowY = point.y - positioned.originY
         } else if point.y > 0 {
             index = snapshot.rows.count - 1
         } else {
@@ -908,9 +954,14 @@ private final class AppKitDiffSurfaceNSView: NSView {
             characterWidth: snapshot.layout.metrics.characterWidth
         ) + 8
         let font = AppKitDiffFonts(size: snapshot.layout.metrics.fontSize).code
+        let starts = snapshot.wrap?.starts(in: content) ?? [0]
+        let visualLine = min(starts.count - 1, max(0, Int(rowY / snapshot.layout.metrics.lineHeight)))
+        let start = starts[visualLine]
+        let end = visualLine + 1 < starts.count ? starts[visualLine + 1] : (content as NSString).length
+        let piece = (content as NSString).substring(with: NSRange(location: start, length: end - start))
         return DiffTextSelection.Position(
             row: index,
-            offset: AppKitDiffRowRenderer.offset(in: content, atX: point.x - textX, font: font)
+            offset: start + AppKitDiffRowRenderer.offset(in: piece, atX: point.x - textX, font: font)
         )
     }
 
@@ -1200,7 +1251,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
 
         if heightChanged {
             snapshot = baseSnapshot.applyingRowHeightOverrides(rowHeightOverrides)
-            updateFrameSize(viewportWidth: bounds.width)
+            updateFrameSize(viewportWidth: viewportWidth > 0 ? viewportWidth : bounds.width)
             isUpdatingHostedRows = false
             updateHostedRows()
             return
@@ -1339,7 +1390,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
 
     private func lineEditorOffset(for displayRow: DiffDisplayRow) -> CGFloat {
         if case .line = displayRow.row, store?.draftEditor != nil {
-            return snapshot.layout.metrics.lineHeight
+            return snapshot.baseHeight(of: displayRow.id, row: displayRow.row)
         }
         return 0
     }
@@ -1379,6 +1430,8 @@ private final class AppKitDiffSurfaceNSView: NSView {
                 palette: palette,
                 fonts: fonts,
                 characterWidth: snapshot.layout.metrics.characterWidth,
+                wrap: snapshot.wrap,
+                lineHeight: snapshot.layout.metrics.lineHeight,
                 appearanceKey: appearance.key,
                 selected: store?.selection.rowID == positioned.id,
                 hovered: hoveredRowID == positioned.id,
@@ -1411,9 +1464,14 @@ private final class AppKitDiffSurfaceNSView: NSView {
     }
 
     private func updateFrameSize(viewportWidth: CGFloat) {
-        let contentWidth = snapshot.isSideBySide
-            ? 2 * AppKitDiffRowRenderer.sideBySideColumnWidth(file: snapshot.file, characterWidth: snapshot.layout.metrics.characterWidth) + 1
-            : snapshot.layout.contentWidth
+        let contentWidth: CGFloat
+        if snapshot.wrap != nil {
+            contentWidth = 0
+        } else if snapshot.isSideBySide {
+            contentWidth = 2 * AppKitDiffRowRenderer.sideBySideColumnWidth(file: snapshot.file, characterWidth: snapshot.layout.metrics.characterWidth) + 1
+        } else {
+            contentWidth = snapshot.layout.contentWidth
+        }
         let width = max(contentWidth, viewportWidth)
         let height = snapshot.layout.contentHeight
         guard frame.size.width != width || frame.size.height != height else { return }
