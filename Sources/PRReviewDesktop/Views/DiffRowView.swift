@@ -1,21 +1,17 @@
 import SwiftUI
 import PRReviewKit
 
-/// Dispatches one core `Row` to its dedicated view. No business logic here —
-/// this is the single seam where Phase 6 adds selection backgrounds and inline
-/// editors.
+/// A comment thread or draft card the diff surface floats over its row, with
+/// the inline editor below a draft being edited.
 public struct DiffRowView: View {
     @ObservedObject public var store: ReviewSessionStore
     public let file: DiffFile
     public let displayRow: DiffDisplayRow
-    /// Compact language identity, resolved once per file in `DiffView`.
-    public let languageID: Int?
 
-    public init(store: ReviewSessionStore, file: DiffFile, displayRow: DiffDisplayRow, languageID: Int?) {
+    public init(store: ReviewSessionStore, file: DiffFile, displayRow: DiffDisplayRow) {
         self.store = store
         self.file = file
         self.displayRow = displayRow
-        self.languageID = languageID
     }
 
     public var body: some View {
@@ -28,22 +24,11 @@ public struct DiffRowView: View {
         }
     }
 
-    /// The inline editor appears below its anchor line (or the draft card it
-    /// is editing).
+    /// Editing an existing draft expands its card.
     private var isEditorForThisRow: Bool {
-        guard let editor = store.draftEditor else { return false }
-        if editor.draftID != nil {
-            // Editing an existing draft: expand that draft's card.
-            if case .draft(let id) = displayRow.row { return id == editor.draftID }
-            return false
-        }
-        guard case .line(let hunkIndex, let lineIndex) = displayRow.row,
-              hunkIndex < file.hunks.count, lineIndex < file.hunks[hunkIndex].lines.count else {
-            return false
-        }
-        let line = file.hunks[hunkIndex].lines[lineIndex]
-        let lineNum = editor.side == "LEFT" ? line.oldLine : line.newLine
-        return editor.path == file.path && editor.line == lineNum
+        guard let editor = store.draftEditor, let draftID = editor.draftID,
+              case .draft(let id) = displayRow.row else { return false }
+        return id == draftID
     }
 
     private var gutterOffset: CGFloat { 150 }
@@ -51,12 +36,6 @@ public struct DiffRowView: View {
     @ViewBuilder
     private var rowContent: some View {
         switch displayRow.row {
-        case .hunkHeader(let hunkIndex):
-            HunkHeaderView(hunk: file.hunks[hunkIndex], hiddenAbove: file.hiddenLinesAbove(hunk: hunkIndex)) { all in
-                store.expandContext(path: file.path, aboveHunk: hunkIndex, all: all)
-            }
-        case .line(let hunkIndex, let lineIndex):
-            DiffLineView(store: store, file: file, hunkIndex: hunkIndex, lineIndex: lineIndex, languageID: languageID)
         case .thread(let threadID):
             if let thread = store.review?.threadByID[threadID] {
                 ThreadCardView(store: store, thread: thread)
@@ -69,25 +48,8 @@ public struct DiffRowView: View {
             } else {
                 EmptyView()
             }
-        case .outdatedHeader:
-            Text("Outdated comments")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(6)
-                .background(SwiftUI.Color.gray.opacity(0.08))
-        case .orphanedHeader:
-            Text("Orphaned drafts — not submitted")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.orange)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(6)
-                .background(SwiftUI.Color.orange.opacity(0.08))
-        case .empty:
-            Text("(no changes)")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .padding(6)
+        case .hunkHeader, .line, .outdatedHeader, .orphanedHeader, .empty:
+            EmptyView()
         }
     }
 

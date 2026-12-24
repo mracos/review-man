@@ -1,6 +1,7 @@
 import Foundation
 import PRReviewKit
 import PRReviewDesktop
+import PRReviewSyntax
 import PRReviewBenchmarkSupport
 
 /// Release-mode headless benchmark for the large-diff acceptance targets.
@@ -77,11 +78,8 @@ private struct Stage {
 private struct RunResult {
     var parse: [Double] = []
     var rowBuild: [Double] = []
-    var tokenizeViewport: [Double] = []
-    var tokenizeAll: [Double] = []
-    var cacheColdViewport: [Double] = []
-    var cacheWarmViewport: [Double] = []
-    var cacheHitRatio: [Double] = []
+    var highlightFirstFile: [Double] = []
+    var highlightAll: [Double] = []
     var presentationBuild: [Double] = []
     var viewedToggles: [Double] = []
     var draftMutations: [Double] = []
@@ -122,7 +120,6 @@ struct PRReviewBench {
         var fileCount = 0
         var hunkCount = 0
         var parsedLines = 0
-        var tokenCount = 0
 
         for _ in 0..<options.runs {
             let (parseTime, files) = Measurement.time {
@@ -139,44 +136,19 @@ struct PRReviewBench {
             }
             totalRows = rowsBuilt
 
-            // Syntax highlighting: initial viewport (first 200 diff lines) and
-            // an explicit eager-all diagnostic.
-            let viewportLines = files.flatMap { $0.hunks.flatMap { $0.lines } }.prefix(200)
-            let (vpTime, _) = Measurement.time {
-                viewportLines.map { Highlighter.tokenize($0.content, Highlighter.language(for: files.first?.path ?? "")) }
+            // Syntax highlighting: the first file, as opening a pull request
+            // shows it, and every file as a diagnostic.
+            let (firstTime, _) = Measurement.time {
+                files.first.flatMap(SyntaxHighlighter.highlight)
             }
-            let (allTime, allTokens) = Measurement.time {
-                files.flatMap { file in
-                    file.hunks.flatMap { $0.lines }.map { Highlighter.tokenize($0.content, Highlighter.language(for: file.path)) }
-                }
+            let (allTime, _) = Measurement.time {
+                files.map(SyntaxHighlighter.highlight)
             }
-            tokenCount = allTokens.reduce(0) { $0 + $1.count }
             results.parse.append(parseTime)
             results.rowBuild.append(rowTime)
-            results.tokenizeViewport.append(vpTime)
-            results.tokenizeAll.append(allTime)
+            results.highlightFirstFile.append(firstTime)
+            results.highlightAll.append(allTime)
             _ = rowsBuilt
-
-            // Rendered-line cache diagnostics: cold viewport (all misses) vs
-            // the same viewport again (all hits) — the file-switch hot path.
-            let cache = DiffLineCache()
-            let langID = Highlighter.languageID(for: files.first?.path ?? "")
-            let palette = SemanticTheme.light
-            let viewport = Array(files.flatMap { $0.hunks.flatMap { $0.lines } }.prefix(200))
-            let (coldTime, _) = Measurement.time {
-                for l in viewport {
-                    _ = cache.attributedString(for: l, languageID: langID, palette: palette, isDark: false, highContrast: false)
-                }
-            }
-            let (warmTime, _) = Measurement.time {
-                for l in viewport {
-                    _ = cache.attributedString(for: l, languageID: langID, palette: palette, isDark: false, highContrast: false)
-                }
-            }
-            let total = cache.hitCount + cache.missCount
-            results.cacheColdViewport.append(coldTime)
-            results.cacheWarmViewport.append(warmTime)
-            results.cacheHitRatio.append(total > 0 ? Double(cache.hitCount) / Double(total) : 0)
 
             // Local-mutation scaling: incremental updates must cost far less
             // than the full presentation build (they rebuild only the affected
@@ -237,14 +209,10 @@ struct PRReviewBench {
                   p95: summarize(results.parse).p95, max: summarize(results.parse).max),
             Stage(name: "row build", median: summarize(results.rowBuild).median,
                   p95: summarize(results.rowBuild).p95, max: summarize(results.rowBuild).max),
-            Stage(name: "highlight viewport (200 lines)", median: summarize(results.tokenizeViewport).median,
-                  p95: summarize(results.tokenizeViewport).p95, max: summarize(results.tokenizeViewport).max),
-            Stage(name: "highlight all lines (diagnostic)", median: summarize(results.tokenizeAll).median,
-                  p95: summarize(results.tokenizeAll).p95, max: summarize(results.tokenizeAll).max),
-            Stage(name: "line cache: cold viewport", median: summarize(results.cacheColdViewport).median,
-                  p95: summarize(results.cacheColdViewport).p95, max: summarize(results.cacheColdViewport).max),
-            Stage(name: "line cache: warm viewport", median: summarize(results.cacheWarmViewport).median,
-                  p95: summarize(results.cacheWarmViewport).p95, max: summarize(results.cacheWarmViewport).max),
+            Stage(name: "highlight first file", median: summarize(results.highlightFirstFile).median,
+                  p95: summarize(results.highlightFirstFile).p95, max: summarize(results.highlightFirstFile).max),
+            Stage(name: "highlight all files (diagnostic)", median: summarize(results.highlightAll).median,
+                  p95: summarize(results.highlightAll).p95, max: summarize(results.highlightAll).max),
             Stage(name: "presentation build (full)", median: summarize(results.presentationBuild).median,
                   p95: summarize(results.presentationBuild).p95, max: summarize(results.presentationBuild).max),
             Stage(name: "200 viewed toggles (incremental)", median: summarize(results.viewedToggles).median,
@@ -254,7 +222,6 @@ struct PRReviewBench {
             Stage(name: "100 resolve toggles (incremental)", median: summarize(results.resolveToggles).median,
                   p95: summarize(results.resolveToggles).p95, max: summarize(results.resolveToggles).max),
         ]
-        let cacheHitRatio = results.cacheHitRatio.last ?? 0
 
         let summary: [String: Any] = [
             "machine": machine,
@@ -266,8 +233,6 @@ struct PRReviewBench {
             "parsedHunks": hunkCount,
             "parsedLines": parsedLines,
             "totalDisplayRows": totalRows,
-            "tokenCount": tokenCount,
-            "cacheHitRatio": cacheHitRatio,
             "footprintMiBAfterGeneration": Measurement.miB(footprintAfterGeneration),
             "footprintMiBAfterWork": Measurement.miB(footprintAfterWork),
             "stages": Dictionary(uniqueKeysWithValues: stages.map { ($0.name, ["median_s": $0.median, "p95_s": $0.p95, "max_s": $0.max]) }),
@@ -290,8 +255,7 @@ struct PRReviewBench {
             print("PRReviewBench — \(options.files > 0 ? "\(lineCount)-line / \(options.files)-file fixture" : "\(lineCount)-line fixture")")
             print("machine: \(machine) · \(version)")
             print("raw diff: \(text.utf8.count) bytes · generation: \(String(format: "%.3f", genTime))s")
-            print("parsed: \(parsedLines) lines · \(hunkCount) hunks · \(fileCount) files · \(totalRows) display rows · \(tokenCount) tokens")
-            print("line cache hit ratio: \(String(format: "%.1f", cacheHitRatio * 100))% on the warm viewport")
+            print("parsed: \(parsedLines) lines · \(hunkCount) hunks · \(fileCount) files · \(totalRows) display rows")
             print("footprint: \(String(format: "%.1f", Measurement.miB(footprintAfterGeneration))) MiB after generation · \(String(format: "%.1f", Measurement.miB(footprintAfterWork))) MiB after work")
             print("")
             print("\(pad("stage", 34))\(pad("median", 10))\(pad("p95", 10))\(pad("max", 10))")

@@ -214,21 +214,6 @@ final class ReviewCommandTests: XCTestCase {
     }
 
     @MainActor
-    func testClickingALineInAnotherFileSelectsThatFile() {
-        let store = makeLoadedStore(diff: threeFileDiff)
-        let files = store.review?.files ?? []
-        store.select(filePath: files[0].path)
-
-        DiffLineSelection.handleTap(store: store, file: files[2], hunkIndex: 0, lineIndex: 1)
-
-        XCTAssertEqual(store.selection.filePath, files[2].path)
-        guard case .line(let path, _, _, _, _)? = store.selection.rowID else {
-            return XCTFail("expected a line selection, got \(String(describing: store.selection.rowID))")
-        }
-        XCTAssertEqual(path, files[2].path)
-    }
-
-    @MainActor
     func testViewedCountOnlyCountsFilesInTheDiff() {
         let store = makeLoadedStore(diff: threeFileDiff)
         let paths = store.review?.files.map(\.path) ?? []

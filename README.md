@@ -74,12 +74,7 @@ make app     # debug build at build/PR Review.app
 make run     # build + launch
 make demo    # build + launch the offline load-test demo (250 files / 40k lines)
 make app CONFIG=release   # release build
-make swiftui               # explicit SwiftUI fallback demo
 ```
-
-The AppKit virtualized surface is the default renderer for eligible textual
-files. Use `--swiftui-diff` (or `make swiftui`) to compare with the original
-SwiftUI renderer.
 
 `make app` runs `swift build` and `scripts/build-app`, which assembles the
 `.app` bundle, Info.plist, and `.icns` icon. It does not invoke `xcodebuild` or
@@ -122,9 +117,10 @@ pr-review --version                                # version
   files, binary files, hunk headers with context, correct old/new line numbers,
   word-level intra-line change highlighting, and a per-file "diff too large"
   fallback when the raw diff endpoint fails.
-- **Syntax highlighting** for ~17 languages (Swift, Go, Rust, Python, JS/TS,
-  C/C++, Java, Kotlin, Ruby, shell, JSON, YAML, TOML, SQL, HTML…), cached per
-  language and content with bounded growth.
+- **Syntax highlighting** with tree-sitter grammars (Swift, PHP, Go, Rust,
+  Python, JS/TS/TSX, C/C++, Java, Ruby, shell, JSON, YAML, TOML, CSS, HTML,
+  Markdown). Each side of a file's hunks is parsed as one text, so multi-line
+  strings and comments color correctly, off the main thread and cached per file.
 - **Inline comment threads** anchored to their lines, with LEFT-side (deleted
   line) support, resolved state, and outdated-thread sections.
 - **Hide comments by reviewer**: hide every thread that any given comment
@@ -222,9 +218,9 @@ tail -f "$HOME/Library/Logs/PR Review/PRReview.log"
 ## Testing
 
 ```sh
-swift test   # 177 unit tests: diff parser, word diff, highlighter, row/payload
-             # builders, draft persistence, async cancellation + ordering,
-             # head-SHA migration + orphans, syntax cache, dependency health,
+swift test   # unit tests: diff parser, word diff, tree-sitter highlighting,
+             # row/payload builders, draft persistence, async cancellation +
+             # ordering, head-SHA migration + orphans, dependency health,
              # incremental presentation updates, cache lifecycle + metrics,
              # desktop store/workflows/commands, launcher + URL handling
 ```
@@ -238,8 +234,9 @@ large-diff acceptance targets.
 
 ```text
 Sources/
-  PRReviewKit/          reusable core (diff, highlight, GitHub, persistence,
-                        review operations, launcher parsing)
+  PRReviewKit/          reusable core (diff, GitHub, persistence, review
+                        operations, launcher parsing)
+  PRReviewSyntax/       tree-sitter grammars and highlight queries per language
   PRReviewDesktop/      SwiftUI app: store, workflows, views, commands, themes
   pr-review/            desktop launcher executable (pr-review:// handoff)
 PRReviewApp/            SwiftPM app executable and bundle resources
@@ -249,6 +246,7 @@ PRReview.xcodeproj/     optional Xcode project (xcodegen project.yml)
 Tests/
   PRReviewKitTests/     core unit tests
   PRReviewDesktopTests/ desktop store/workflow/command unit tests
+  PRReviewSyntaxTests/  highlighting per language
 ```
 
 ## License

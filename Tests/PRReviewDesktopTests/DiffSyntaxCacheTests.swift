@@ -21,16 +21,20 @@ final class DiffSyntaxCacheTests: XCTestCase {
         let cache = DiffSyntaxCache()
         let file = swiftFile("let x = 1")
         let ready = expectation(description: "ready")
+        var delivered: FileSyntax?
+        var lateCallbacks = 0
 
         let first = cache.syntax(for: file) { syntax in
-            XCTAssertEqual(syntax?.spans(hunk: 0, line: 1).first?.kind, .keyword)
+            delivered = syntax
             ready.fulfill()
         }
         await fulfillment(of: [ready], timeout: 10)
-        let second = cache.syntax(for: file) { _ in XCTFail("already cached") }
+        let second = cache.syntax(for: file) { _ in lateCallbacks += 1 }
 
         XCTAssertNil(first)
-        XCTAssertNotNil(second)
+        XCTAssertEqual(delivered?.spans(hunk: 0, line: 1).first?.kind, .keyword)
+        XCTAssertEqual(second?.spans(hunk: 0, line: 1), delivered?.spans(hunk: 0, line: 1))
+        XCTAssertEqual(lateCallbacks, 0)
     }
 
     func testChangedHunksAreWorkedOutAgain() async {

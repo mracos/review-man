@@ -4,24 +4,6 @@ import SwiftUI
 import PRReviewKit
 import PRReviewSyntax
 
-/// Renderer choices. The custom AppKit surface is the default diff renderer;
-/// `--swiftui-diff` keeps an explicit fallback for comparison and recovery.
-public enum AppKitDiffSpike {
-    public enum Mode {
-        case disabled
-        case surface
-    }
-
-    public static var mode: Mode {
-        if ProcessInfo.processInfo.arguments.contains("--swiftui-diff") {
-            return .disabled
-        }
-        // --appkit-diff remains accepted for existing profiling scripts, but
-        // the surface is now the default for every eligible textual file.
-        return .surface
-    }
-}
-
 /// SwiftUI bridge for the custom NSScrollView/drawing-surface prototype.
 public struct AppKitDiffSurfaceView: NSViewRepresentable {
     @ObservedObject public var store: ReviewSessionStore
@@ -323,7 +305,7 @@ private enum AppKitDiffRowRenderer {
             palette.gutterBackground.withAlphaComponent(0.5).setFill()
             NSRect(x: rect.minX, y: rect.minY, width: gutterWidth, height: rect.height).fill()
             drawText(
-                DiffAttributedStringBuilder.gutterText(for: line, digits: file.gutterDigits),
+                line.gutterText(digits: file.gutterDigits),
                 in: NSRect(x: rect.minX + 6, y: rect.minY + 2, width: gutterWidth - 8, height: rect.height - 4),
                 font: fonts.code,
                 color: palette.gutterForeground,
@@ -555,7 +537,6 @@ private struct AppKitDiffCommentOverlayView: View {
     @ObservedObject var store: ReviewSessionStore
     let file: DiffFile
     let displayRow: DiffDisplayRow
-    let languageID: Int?
 
     @ViewBuilder
     var body: some View {
@@ -564,8 +545,7 @@ private struct AppKitDiffCommentOverlayView: View {
             DiffRowView(
                 store: store,
                 file: file,
-                displayRow: displayRow,
-                languageID: languageID
+                displayRow: displayRow
             )
             .frame(maxWidth: .infinity, alignment: .leading)
         case .line:
@@ -1189,8 +1169,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
                 let overlay = AppKitDiffCommentOverlayView(
                     store: store,
                     file: snapshot.file,
-                    displayRow: displayRow,
-                    languageID: snapshot.languageID
+                    displayRow: displayRow
                 )
                 let newHost = NSHostingView(rootView: overlay)
                 newHost.translatesAutoresizingMaskIntoConstraints = true

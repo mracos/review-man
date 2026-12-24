@@ -208,7 +208,6 @@ public struct AppKitDiffRenderSnapshot {
     public let rows: [DiffDisplayRow]
     /// The rows as handed in, to tell whether the diff changed.
     public let sourceRows: [DiffDisplayRow]
-    public let languageID: Int?
     public let layout: AppKitDiffLayout
     let sideBySide: SideBySideSurfaceRows?
 
@@ -239,7 +238,6 @@ public struct AppKitDiffRenderSnapshot {
         self.sourceRows = sourceRows
         self.sideBySide = sideBySide
         rows = sideBySide?.rows ?? sourceRows
-        languageID = Highlighter.languageID(for: file.path)
         layout = AppKitDiffLayout(
             file: file,
             rows: rows,

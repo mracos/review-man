@@ -23,7 +23,7 @@ APP_NAME := PR Review.app
 APP := build/$(APP_NAME)
 LOCAL_APPS := $(HOME)/Applications
 
-.PHONY: all app run demo swiftui appkit-surface test bench baseline smoke launcher local-install clean
+.PHONY: all app run demo appkit-surface test bench baseline smoke launcher local-install clean
 
 all: app
 
@@ -38,13 +38,9 @@ run: app
 demo: app
 	open "$(APP)" --args --demo
 
-# Explicit SwiftUI fallback for comparison and recovery testing.
-swiftui: app
-	open -n "$(APP)" --args --demo --swiftui-diff
-
-# AppKit renderer comparison target using one 50k-line file.
+# One 50k-line file, to profile the diff surface.
 appkit-surface: app
-	open -n "$(APP)" --args --demo --demo-files 1 --demo-lines 50000 --appkit-diff
+	open -n "$(APP)" --args --demo --demo-files 1 --demo-lines 50000
 
 test:
 	swift test
