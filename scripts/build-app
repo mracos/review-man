@@ -25,7 +25,8 @@ readonly icon_source_path="$project_directory/PRReviewApp/Resources/Assets.xcass
 
 cd "$project_directory"
 swift build --configuration "$configuration" --product "$executable_name"
-readonly binary_path="$(swift build --configuration "$configuration" --show-bin-path)/$executable_name"
+readonly bin_directory="$(swift build --configuration "$configuration" --show-bin-path)"
+readonly binary_path="$bin_directory/$executable_name"
 
 guard_binary() {
     if [[ ! -x "$binary_path" ]]; then
@@ -38,6 +39,10 @@ guard_binary
 rm -rf "$app_path"
 mkdir -p "$contents_path/MacOS" "$resources_path"
 install -m 755 "$binary_path" "$contents_path/MacOS/$executable_name"
+# SwiftPM resource bundles (the tree-sitter highlight queries). They go in
+# Contents/Resources, not the bundle root SwiftPM's accessors look in, because
+# a signed .app cannot hold them there; PRReviewSyntax looks here first.
+cp -R "$bin_directory"/*.bundle "$resources_path/"
 cp "$project_directory/PRReviewApp/Resources/Info.plist" "$contents_path/Info.plist"
 plutil -replace CFBundleExecutable -string "$executable_name" "$contents_path/Info.plist"
 plutil -replace CFBundleIdentifier -string "$bundle_identifier" "$contents_path/Info.plist"
