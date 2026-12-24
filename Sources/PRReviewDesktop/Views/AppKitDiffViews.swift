@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import PRReviewKit
+import PRReviewSyntax
 
 /// Renderer choices. The custom AppKit surface is the default diff renderer;
 /// `--swiftui-diff` keeps an explicit fallback for comparison and recovery.
@@ -86,15 +87,20 @@ private struct AppKitDiffPalette {
     let number: NSColor
     let type: NSColor
     let directive: NSColor
+    let function: NSColor
+    let property: NSColor
+    let constant: NSColor
 
-    func foreground(for token: TokenKind) -> NSColor {
-        switch token {
-        case .plain: return contextForeground
+    func foreground(for kind: SyntaxKind) -> NSColor {
+        switch kind {
         case .keyword: return keyword
         case .string: return string
         case .comment: return comment
         case .number: return number
+        case .constant: return constant
         case .type: return type
+        case .function: return function
+        case .property: return property
         case .directive: return directive
         }
     }
@@ -128,7 +134,10 @@ private struct AppKitDiffPalette {
                 comment: color(0.55, 0.55, 0.55),
                 number: color(0.60, 0.75, 0.95),
                 type: color(0.55, 0.85, 0.80),
-                directive: color(0.90, 0.70, 0.45)
+                directive: color(0.90, 0.70, 0.45),
+                function: color(0.55, 0.75, 1.00),
+                property: color(0.70, 0.85, 1.00),
+                constant: color(0.60, 0.75, 0.95)
             )
         }
         return AppKitDiffPalette(
@@ -154,7 +163,10 @@ private struct AppKitDiffPalette {
             comment: color(0.45, 0.45, 0.45),
             number: color(0.10, 0.35, 0.70),
             type: color(0.15, 0.45, 0.50),
-            directive: color(0.60, 0.35, 0.10)
+            directive: color(0.60, 0.35, 0.10),
+            function: color(0.40, 0.25, 0.65),
+            property: color(0.05, 0.30, 0.55),
+            constant: color(0.10, 0.35, 0.70)
         )
     }
 
@@ -175,7 +187,7 @@ private final class AppKitDiffTextCache {
     func value(
         for rowID: DiffRowID,
         line: DiffLine,
-        languageID: Int?,
+        spans: [SyntaxSpan],
         palette: AppKitDiffPalette,
         font: NSFont,
         appearanceKey: String
@@ -186,14 +198,14 @@ private final class AppKitDiffTextCache {
             values.removeAll(keepingCapacity: true)
         }
         if let value = values[rowID] { return value }
-        let value = AppKitDiffTextBuilder.build(line: line, languageID: languageID, palette: palette, font: font)
+        let value = AppKitDiffTextBuilder.build(line: line, spans: spans, palette: palette, font: font)
         values[rowID] = value
         return value
     }
 }
 
 private enum AppKitDiffTextBuilder {
-    static func build(line: DiffLine, languageID: Int?, palette: AppKitDiffPalette, font: NSFont) -> NSAttributedString {
+    static func build(line: DiffLine, spans: [SyntaxSpan], palette: AppKitDiffPalette, font: NSFont) -> NSAttributedString {
         let baseColor: NSColor
         switch line.kind {
         case .added: baseColor = palette.addedForeground
@@ -204,11 +216,9 @@ private enum AppKitDiffTextBuilder {
             string: line.content,
             attributes: [.font: font, .foregroundColor: baseColor]
         )
-        let language = languageID.flatMap { Highlighter.language(forID: $0) }
-        let tokens = Highlighter.tokenize(line.content, language)
-        for token in tokens {
-            guard let range = nsRange(token.range, in: line.content) else { continue }
-            result.addAttribute(.foregroundColor, value: palette.foreground(for: token.kind), range: range)
+        let length = result.length
+        for span in spans where NSMaxRange(span.range) <= length {
+            result.addAttribute(.foregroundColor, value: palette.foreground(for: span.kind), range: span.range)
         }
         if let emphasis = line.emphasis, let range = nsRange(emphasis, in: line.content) {
             let color = line.kind == .added ? palette.wordAddedBackground : palette.wordRemovedBackground
@@ -251,7 +261,7 @@ private enum AppKitDiffRowRenderer {
         file: DiffFile,
         rect: NSRect,
         cache: AppKitDiffTextCache,
-        languageID: Int?,
+        syntax: FileSyntax?,
         palette: AppKitDiffPalette,
         fonts: AppKitDiffFonts,
         characterWidth: CGFloat,
@@ -263,7 +273,7 @@ private enum AppKitDiffRowRenderer {
     ) {
         if let sideBySide {
             drawSideBySide(
-                sideBySide, file: file, rect: rect, cache: cache, languageID: languageID, palette: palette,
+                sideBySide, file: file, rect: rect, cache: cache, syntax: syntax, palette: palette,
                 fonts: fonts, characterWidth: characterWidth, appearanceKey: appearanceKey, hovered: hovered
             )
             return
@@ -322,7 +332,7 @@ private enum AppKitDiffRowRenderer {
             let text = cache.value(
                 for: row.id,
                 line: line,
-                languageID: languageID,
+                spans: syntax?.spans(hunk: hunkIndex, line: lineIndex) ?? [],
                 palette: palette,
                 font: fonts.code,
                 appearanceKey: appearanceKey
@@ -374,7 +384,7 @@ private enum AppKitDiffRowRenderer {
         file: DiffFile,
         rect: NSRect,
         cache: AppKitDiffTextCache,
-        languageID: Int?,
+        syntax: FileSyntax?,
         palette: AppKitDiffPalette,
         fonts: AppKitDiffFonts,
         characterWidth: CGFloat,
@@ -424,7 +434,8 @@ private enum AppKitDiffRowRenderer {
                 NSColor.selectedTextBackgroundColor.setFill()
                 NSRect(x: from, y: cell.minY, width: to - from, height: cell.height).fill()
             }
-            cache.value(for: id, line: line, languageID: languageID, palette: palette, font: fonts.code, appearanceKey: appearanceKey)
+            let spans = syntax?.spans(hunk: cells.pair.hunk, line: index) ?? []
+            cache.value(for: id, line: line, spans: spans, palette: palette, font: fonts.code, appearanceKey: appearanceKey)
                 .draw(
                     with: NSRect(x: textX, y: cell.minY + 2, width: max(0, cell.maxX - textX - 8), height: cell.height - 4),
                     options: [.usesLineFragmentOrigin, .usesFontLeading]
@@ -665,6 +676,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
     private var baseSnapshot: AppKitDiffRenderSnapshot
     private var snapshot: AppKitDiffRenderSnapshot
     private let textCache = AppKitDiffTextCache()
+    private var syntax: FileSyntax?
     private var renderedSelection: DiffRowID?
     private var contextMenuPosition: (hunk: Int, lineIndex: Int)?
     private var rowHeightOverrides: [DiffRowID: CGFloat] = [:]
@@ -740,9 +752,21 @@ private final class AppKitDiffSurfaceNSView: NSView {
         }
         self.snapshot = snapshot.applyingRowHeightOverrides(rowHeightOverrides)
         textCache.invalidate()
+        requestSyntax(store: store)
         updateFrameSize(viewportWidth: bounds.width)
         setAccessibilityLabel("Interactive diff for \(snapshot.file.path)")
         applyStoreState(store)
+    }
+
+    private func requestSyntax(store: ReviewSessionStore) {
+        let file = snapshot.file
+        syntax = store.syntaxCache.syntax(for: file) { [weak self] syntax in
+            guard let self, self.baseSnapshot.file == file else { return }
+            self.syntax = syntax
+            self.textCache.invalidate()
+            self.drawnRect = .zero
+            self.needsDisplay = true
+        }
     }
 
     /// Selection, find and comment overlays: what can change without the
@@ -1372,7 +1396,7 @@ private final class AppKitDiffSurfaceNSView: NSView {
                 file: snapshot.file,
                 rect: rect,
                 cache: textCache,
-                languageID: snapshot.languageID,
+                syntax: syntax,
                 palette: palette,
                 fonts: fonts,
                 characterWidth: snapshot.layout.metrics.characterWidth,

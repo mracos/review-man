@@ -100,7 +100,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PRReviewDesktopTests",
-            dependencies: ["PRReviewKit", "PRReviewDesktop"],
+            dependencies: ["PRReviewKit", "PRReviewDesktop", "PRReviewSyntax"],
             path: "Tests/PRReviewDesktopTests"
         ),
     ],

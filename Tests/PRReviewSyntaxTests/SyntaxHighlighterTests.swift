@@ -46,6 +46,18 @@ final class SyntaxHighlighterTests: XCTestCase {
         XCTAssertEqual(kind(of: "move", line: 2, in: syntax, diff), .function)
     }
 
+    func testHunkOpeningOnALineCommentColorsIt() throws {
+        let diff = file("Sources/SearchQuery.swift", [
+            (.context, "    // search qualifiers, line 47"),
+            (.context, "    public func searchQuery(filter: InboxFilter) -> String? {"),
+            (.added, "        terms += filter.labels.map { \"label:\\\"\\($0)\\\"\" }"),
+        ])
+
+        let syntax = try XCTUnwrap(SyntaxHighlighter.highlight(diff))
+
+        XCTAssertEqual(kind(of: "search qualifiers", line: 0, in: syntax, diff), .comment)
+    }
+
     func testBlockCommentSpanningLinesColorsEveryLine() throws {
         let diff = file("main.go", [
             (.added, "/* first"),

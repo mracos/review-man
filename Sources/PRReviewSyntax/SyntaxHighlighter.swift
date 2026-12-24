@@ -88,7 +88,9 @@ public enum SyntaxHighlighter {
         for match in matches {
             for capture in match.captures {
                 guard let name = capture.name else { continue }
-                captures.append((capture.range, capture.patternIndex, kind(forCapture: name)))
+                let kind = kind(forCapture: name)
+                guard kind != nil || clearsColor(name) else { continue }
+                captures.append((capture.range, capture.patternIndex, kind))
             }
         }
         captures.sort {
@@ -123,9 +125,16 @@ public enum SyntaxHighlighter {
         return result
     }
 
+    /// Uncolored captures that still paint, so a plain node inside a colored
+    /// one (an interpolation inside a string) clears it. Anything else
+    /// without a color, such as Neovim's `@spell`, is ignored.
+    static func clearsColor(_ name: String) -> Bool {
+        let head = name.prefix { $0 != "." }
+        return head == "variable" || head == "punctuation" || head == "operator" || head == "embedded"
+    }
+
     /// Maps a capture name (`keyword.import`, `type.builtin`, `variable.member`)
-    /// to a color. Plain variables, operators and punctuation stay uncolored,
-    /// and they still paint so a plain node inside a colored one clears it.
+    /// to a color, or nil for one drawn in the line's base color.
     static func kind(forCapture name: String) -> SyntaxKind? {
         let parts = name.split(separator: ".")
         guard let head = parts.first else { return nil }

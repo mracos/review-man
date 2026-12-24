@@ -92,6 +92,7 @@ public final class ReviewSessionStore: ObservableObject {
     /// Rendered diff lines, cached so file switches in large PRs don't
     /// re-tokenize / re-attribute the viewport. Bounded LRU, per window.
     public let diffLineCache = DiffLineCache()
+    public let syntaxCache = DiffSyntaxCache()
     /// Phase 1 baseline monitor for file-selection and editor presentation
     /// latency. It owns no review state and can remain enabled during profiling.
     public let performance = ReviewPerformanceMonitor()
@@ -351,6 +352,7 @@ public final class ReviewSessionStore: ObservableObject {
     /// Resets per-review derived caches (rendered lines + navigation indexes).
     func resetDerivedCaches() {
         diffLineCache.removeAll()
+        syntaxCache.removeAll()
         commentableCache.removeAll()
         hunkIDsCache.removeAll()
         linePositionCache.removeAll()
