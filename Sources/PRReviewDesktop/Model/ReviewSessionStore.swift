@@ -35,6 +35,9 @@ public final class ReviewSessionStore: ObservableObject {
         didSet {
             sidebarSummaryCache = nil
             findCache = nil
+            if review?.pr?.headRefOid != oldValue?.pr?.headRefOid || review?.endpoint != oldValue?.endpoint {
+                prWatch.track(endpoint: review?.endpoint, pr: review?.pr, service: service, polls: !demoSession)
+            }
         }
     }
     /// Sidebar counts and folders, kept until `review` changes so typing in
@@ -92,6 +95,7 @@ public final class ReviewSessionStore: ObservableObject {
     /// Rendered diff lines, cached so file switches in large PRs don't
     /// re-tokenize / re-attribute the viewport. Bounded LRU, per window.
     public let syntaxCache = DiffSyntaxCache()
+    public let prWatch = PullRequestWatch()
     /// Phase 1 baseline monitor for file-selection and editor presentation
     /// latency. It owns no review state and can remain enabled during profiling.
     public let performance = ReviewPerformanceMonitor()
@@ -241,8 +245,8 @@ public final class ReviewSessionStore: ObservableObject {
                 }
                 try Task.checkCancellation()
                 guard generation == self.loadGeneration else { return }
-                self.review = presentation
                 self.demoSession = demo
+                self.review = presentation
                 self.submitState = .hidden
                 self.draftEditor = nil
                 self.replyEditors = [:]

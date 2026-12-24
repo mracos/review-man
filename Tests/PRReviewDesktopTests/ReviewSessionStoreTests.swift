@@ -130,6 +130,20 @@ final class ReviewSessionStoreTests: XCTestCase {
         XCTAssertEqual(service.resolveCalls, ["https://github.com/o/r/pull/1"])
     }
 
+    func testLoadingAReviewHandsItsChecksToTheToolbarWatch() async {
+        let service = FakeService()
+        var pr = makePR()
+        pr.checks = PRChecksSummary(passed: 3, failed: 1, pending: 0)
+        service.bundle = FetchBundle(pr: pr, files: [], threads: [])
+        let store = ReviewSessionStore(service: service, persistence: InMemoryPersistence())
+
+        store.open(reference: "https://github.com/o/r/pull/1")
+        await waitFor { store.state == .loaded }
+
+        XCTAssertEqual(store.prWatch.checks, pr.checks)
+        XCTAssertFalse(store.prWatch.hasNewChanges)
+    }
+
     func testBareNumberIsRejectedInFinderUI() async {
         let store = ReviewSessionStore(service: FakeService(), persistence: InMemoryPersistence())
         store.open(reference: "123")

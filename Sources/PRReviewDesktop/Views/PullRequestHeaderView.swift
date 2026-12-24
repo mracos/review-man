@@ -85,12 +85,7 @@ public struct PullRequestHeaderView: View {
             if checks.pending > 0 { return ("clock", .orange) }
             return ("checkmark.circle", .green)
         }()
-        let parts = [
-            checks.passed > 0 ? "\(checks.passed) passed" : nil,
-            checks.failed > 0 ? "\(checks.failed) failed" : nil,
-            checks.pending > 0 ? "\(checks.pending) pending" : nil,
-        ].compactMap { $0 }
-        return Label("checks: " + parts.joined(separator: ", "), systemImage: icon)
+        return Label("checks: " + checks.summaryText, systemImage: icon)
             .foregroundStyle(color)
             .accessibilityIdentifier("pr-checks")
     }

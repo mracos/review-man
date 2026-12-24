@@ -253,14 +253,11 @@ public struct ReviewWindowView: View {
                 .disabled(!availability.canSubmit)
                 .help("Submit the review")
                 .accessibilityIdentifier("toolbar-submit")
-                Button {
-                    store.refresh()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .disabled(!availability.canRefresh)
-                .help("Refresh the review")
-                .accessibilityIdentifier("toolbar-refresh")
+                PullRequestStatusToolbarItem(
+                    watch: store.prWatch,
+                    canRefresh: availability.canRefresh,
+                    refresh: { store.refresh() }
+                )
                 Button {
                     if let file = store.selectedFile, let position = store.selectedLinePosition(in: file),
                        let anchor = DraftRangeValidator.anchor(for: file, hunkIndex: position.hunk, lineIndex: position.lineIndex) {

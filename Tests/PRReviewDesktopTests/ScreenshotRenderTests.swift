@@ -213,6 +213,27 @@ final class ScreenshotRenderTests: XCTestCase {
         }
     }
 
+    func testToolbarChecksAndNewChanges() throws {
+        let watch = PullRequestWatch()
+        let endpoint = PREndpoint(owner: "acme", repo: "review-app", number: 42)
+        let loaded = PRInfo(
+            number: 42, title: "t", body: nil, author: "octocat", state: "OPEN", isDraft: false,
+            headRefOid: "older", headRefName: "feat/inbox", baseRefName: "main", additions: 1, deletions: 0,
+            changedFiles: 1, reviewDecision: nil, url: "https://github.com/acme/review-app/pull/42"
+        )
+        watch.track(endpoint: endpoint, pr: loaded, service: ScreenshotService(), polls: false)
+        let polled = expectation(description: "polled")
+        Task {
+            await watch.poll()
+            polled.fulfill()
+        }
+        wait(for: [polled], timeout: 5)
+        try render("toolbar-status", size: CGSize(width: 480, height: 44)) {
+            PullRequestStatusToolbarItem(watch: watch, canRefresh: true, refresh: {})
+                .padding(8)
+        }
+    }
+
     func testListOverviewSideBySide() throws {
         let store = try loadedStore()
         try render("list-overview-side-by-side", size: CGSize(width: 1100, height: 560)) {

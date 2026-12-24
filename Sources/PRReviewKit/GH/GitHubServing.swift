@@ -10,6 +10,8 @@ public protocol GitHubServing {
     /// Accepts a full PR URL, `owner/repo#number`, or a bare number resolved
     /// against the current working directory's repository.
     func resolveEndpoint(from argument: String) async throws -> PREndpoint
+    /// Fetches only the pull request's metadata: head commit, state, checks.
+    func fetchPRInfo(_ endpoint: PREndpoint) async throws -> PRInfo
     /// Fetches PR info, the diff, and review threads in one bundle.
     func fetchAll(_ endpoint: PREndpoint) async throws -> FetchBundle
     /// `fetchAll`, reporting how far it got while it runs. Big pull requests
@@ -61,6 +63,12 @@ public enum FetchProgress: Equatable, Sendable {
 public typealias FetchProgressHandler = @Sendable (FetchProgress) -> Void
 
 public extension GitHubServing {
+    /// Default: the metadata out of a full fetch, so test doubles need only
+    /// `fetchAll(_:)`. `GitHubClient` fetches the metadata alone.
+    func fetchPRInfo(_ endpoint: PREndpoint) async throws -> PRInfo {
+        try await fetchAll(endpoint).pr
+    }
+
     /// Default: no progress, so test doubles need only `fetchAll(_:)`.
     func fetchAll(_ endpoint: PREndpoint, progress: @escaping FetchProgressHandler) async throws -> FetchBundle {
         try await fetchAll(endpoint)
